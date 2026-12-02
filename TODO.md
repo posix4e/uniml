@@ -109,9 +109,43 @@ tinygrad's own NVIDIA driver does not run this card either. It does not list the
 its lists widened it starts, and its first copy hangs, with Mesa's compiler and with NVIDIA's alike.
 Not pursued.
 
+## The card's confidential mode
+
+Tried on 2026-12-02 and switched off again afterwards. The mode is set from the host with NVIDIA's
+`gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
+and survives until it is set back. Both directions worked.
+
+- **This card and host can do it.** The reference guest started as a trust domain (same disk, same
+  driver 580.196.07, the firmware Ubuntu builds for TDX), with the card in confidential mode:
+  `nvidia-smi conf-compute` says "CC status: ON", "CC Environment: PRODUCTION", "DevTools Mode: OFF".
+  After `conf-compute -srs 1`, CUDA runs.
+- **It costs little speed with NVIDIA's own stack.** Same benchmark, one run:
+
+  | Model | Prompt tokens a second | Generated tokens a second | Generated, against ordinary mode |
+  | --- | --- | --- | --- |
+  | Qwen3-0.6B | 52,600 (varied by a third) | 560 | 0.88 |
+  | Qwen3-4B | 21,600 (varied by half) | 209 | 0.98 |
+
+  So the ceiling for a private Qwen on this card is close to the ordinary one.
+- **The driver must keep the card open.** With nothing holding it, the first `nvidia-smi` sets the
+  card up and tears it down, and every later attempt fails ("Cannot attach gpu") until the guest is
+  started again. NVIDIA's persistence daemon with `--uvm-persistence-mode` holds it. A driver of our
+  own is one program that never lets go, so this suits it.
+- **A trust domain refuses the card in ordinary mode, with NVIDIA's driver.** "GPU confidential
+  compute capability is not enabled", and no device. That is their driver's rule, not the card's:
+  the unikernel reads the card in a trust domain in either mode.
+- **The open Linux driver stops at firmware start-up in this mode.** nouveau loads firmware 570.144
+  and fails in `r535_gsp_init` ("gsp: init failed, -5") well under a second later. This is where a
+  driver in Lean has to do something nouveau does not.
+- **The unikernel's probe reads the same in this mode**: the same identity registers, the same
+  windows, the shared memory holds.
+
+Not done here: the card's attestation report was not fetched or checked, and nothing was measured
+about what the host can see in this mode. We take NVIDIA's word for what the mode protects.
+
 ## Not run
 
-- Anything with the card in its confidential mode: the mode has not been switched on.
+- The card's attestation in confidential mode, fetched and verified.
 - The probe with a network card claimed and working beside the graphics card.
 - The open stack inside a trust domain. The runs above were in an ordinary VM.
 - The reference token ids against the open stack's output. The check so far is the text.
@@ -122,12 +156,10 @@ Not pursued.
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. The card's confidential mode with NVIDIA's own driver in a Linux trust domain: whether this card and
-   host can do it at all, and how fast.
-3. Network card and graphics card claimed together in the unikernel.
-4. Start the card's firmware from Lean. Test: the firmware reports it is up and says 94 GB.
-5. A program on the card from Lean, then Qwen, in ordinary mode and stated as not private. Test: the
+2. Network card and graphics card claimed together in the unikernel.
+3. Start the card's firmware from Lean. Test: the firmware reports it is up and says 94 GB.
+4. A program on the card from Lean, then Qwen, in ordinary mode and stated as not private. Test: the
    reference token ids.
-6. Confidential mode from Lean: the handshake, the card's attestation checked, one encrypted request,
+5. Confidential mode from Lean: the handshake, the card's attestation checked, one encrypted request,
    then a program launched. If the last cannot be made to work we say so and stop there.
-7. Speed, against the table above.
+6. Speed, against the tables above.
