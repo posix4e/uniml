@@ -76,6 +76,15 @@ domain holds here, with these additions.
   code must never be given a secret key.
   The secret number of our half of the exchange is 48 bytes of the processor's randomness
   (`Platform.random`), taken as they come.
+- **The card's measurements are fetched and not judged.** In confidential mode the guest asks the
+  card what it runs, with a nonce, and checks the card's signature over the answer. Nothing
+  compares the 64 values with what NVIDIA publishes for a given firmware, and they are not in the
+  quote an answer comes with. Until one of those is done, a card running firmware NVIDIA has
+  withdrawn would not be noticed.
+- **Card memory in confidential mode goes through the firmware.** The guest cannot read or write
+  it directly there. It asks the firmware, and the bytes cross shared memory under keys from the
+  exchange, so the host sees their length and timing and not their contents. The firmware does
+  the reading and writing: it is trusted with all of it, as it is with the card.
 - **Messages to the firmware are hidden in confidential mode, and that is all that is.** After
   the exchange every queue message, either way, is under AES-256 in Galois/Counter Mode with keys
   only the guest and the card have. The host still sees how many slots a message takes, the

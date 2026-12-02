@@ -1274,6 +1274,9 @@ runs):
 | 8 | 16 bytes: `46 54 4D 44 01 01 00 00 00 00 04 00 01 00 00 11`. It picks secured message version 1.1. |
 | 9 | The chain is 1,544 bytes in one answer: 52 of header and hash, a certificate of 595 bytes and one of 897. The first is not 686 bytes long, so if 3.4 reads the driver right, its check does not reach the second. Ours checks both. |
 | 10 | Zero in the 12 unused bytes is accepted. Requests 72 and 73 enciphered with counts 1 and 2 are taken, and the firmware's own messages open with counts from 1. |
+| 3 | No. After the firmware is up the window reads `bad0ac00` wherever we looked, and a word written through it is not there when the firmware reads the same address. |
+| 4 | Yes. Memset, a write and a read at an address of our choosing near the top of the first memory region, on the firmware's own client and subdevice handles. `src`/`dst` aperture 1 for our shared memory and 2 for card memory; the tag comes back at offset `0x20`; counts start at 1 in each direction. |
+| 15 | 192 bytes: `index` at 0, the command type at 4, the answer's type at 164 and its status at 168. Type 3 with a GET_MEASUREMENTS record in the buffer gives 64 measurement blocks and a signature that verifies. The same record sent by the register handshake before the firmware is up gets no answer (the register then reads `0x40000005`). |
 | 14 | Not tried on purpose, but no heartbeat was sent and the firmware answered requests two seconds after the exchange. |
 
 

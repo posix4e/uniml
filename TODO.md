@@ -264,6 +264,24 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **The card says what it runs, signed, and its memory is reached by way of the firmware.**
+  2026-12-02, one run, card in confidential mode, after the start below.
+  - Measurements. Once the firmware is up, a request for all the card's measurements with 32
+    random bytes of ours goes to the card's side of the exchange (the firmware passes it on,
+    control `0x20800ad9`). 64 measurements of 48 bytes come back, 27 of them not zero, with a
+    signature by the key in the card's certificate over our request and its answer. The
+    signature holds. 143 ms. Asked before the firmware was up, the same request got no answer.
+    We do not know what the values ought to be: nothing here holds them against what NVIDIA
+    publishes for its firmware, and they are not yet in the answer's quote.
+  - Card memory. The megabyte of registers that shows card memory in ordinary mode reads
+    `bad0ac00` in this mode, and a word written through it does not arrive. The firmware's own
+    request for moving bytes (control `0x20800afa`) works for an address we chose at the top of
+    the card's memory: 4,096 bytes set and read back, 64 bytes written and read back the same,
+    hidden on the way under two more of the agreed keys. Each request took about 40 ms, nearly
+    all of it our own AES in Lean over the 4 KiB slot a request and its answer take.
+  So page tables, a channel's ring and a program can be put in card memory in this mode. No
+  channel was made and nothing was launched. At 40 ms a request this is far too slow for weights
+  or for a token: the cipher has to be made quick first.
 - **The firmware comes up in confidential mode from the unikernel, in a trust domain.** 2026-12-02,
   the run after the one below. Once keys are agreed, `Uniml/Gpu/Queue.lean` hides every message to
   the firmware and opens every message from it (AES-256 in Galois/Counter Mode, a key for each
@@ -272,8 +290,8 @@ and survives until it is set back. Both directions worked.
   firmware says it is up, 2 s after the exchange. Asked what it has, in a hidden request, it
   answers "NVIDIA H100 NVL". Five of its own notes arrived before that and opened. One run.
   Ordinary mode after the same change: Qwen's 128 ids still PyTorch's, 210 tokens a second.
-  Not tried: card memory, a channel, or a job in this mode. The register that gives the card's
-  memory size reads zero in this mode.
+  The register that gives the card's memory size reads zero in this mode; the firmware's own
+  description names four stretches, all marked protected, and the first (95,580 MiB) is free.
 - **The unikernel agrees keys with the card, in a trust domain.** 2026-12-02, card in confidential
   mode, `gpu-boot` sent the two images NVIDIA's driver uses for this mode (`scripts/cc-images` takes
   them out of the driver's published source) in place of the ordinary first two. The guest hands
@@ -335,8 +353,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 ## Not run
 
-- The card's attestation in confidential mode (its measurements), fetched and verified.
-- Anything past the firmware's start in confidential mode: card memory, a channel, a job.
+- The card's measurements held against anything: they are fetched and their signature checked,
+  no more.
+- A channel or a job in confidential mode.
 - A hidden message to the firmware that is wrong on purpose (a bit changed, one sent twice), to
   see that the firmware refuses it; and what our side does when one from the firmware does not
   open, beyond stopping.
@@ -378,8 +397,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    token, wider loads), a model worth using, and a long context. Test: the reference ids still, and
    tokens a second against llama.cpp's 311 over Mesa and 633 with CUDA.
 3. Confidential mode from Lean. Done: the start with the mode's own images, the key exchange,
-   the firmware up with every message to and from it hidden.
-   Next: the card's measurements asked for and checked; then card memory reached, a channel, and a
+   the firmware up with every message to and from it hidden, the card's measurements fetched
+   and their signature checked, card memory reached by way of the firmware.
+   Next: AES and the tag's arithmetic made quick (they are 40 ms a request now); a channel, and a
    program launched. NVIDIA's published source does not show how a compute job is launched in this
    mode (`trial/cc/README.md`, section 8), so the last step is the open one. If it cannot be made
    to work we say so and stop there.

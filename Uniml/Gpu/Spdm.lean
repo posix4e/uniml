@@ -32,19 +32,28 @@ structure Link where
   /-- Where the buffer is, in shared memory. -/
   buffer : UInt64
 
-/-- One message of `kind` (0 plain, 1 secured, 2 secured for the application) sent and its answer
-awaited for `patience` milliseconds: the answer's kind and its bytes. -/
-def Link.exchange (l : Link) (kind : UInt32) (message : ByteArray) (patience : Nat := 4000) : IO (UInt32 × ByteArray) := do
+/-- A message of `kind` (0 plain, 1 secured, 2 secured for the application) put in the buffer. -/
+def Link.put (l : Link) (kind : UInt32) (message : ByteArray) : IO Unit := do
   if 12 + message.size > usable then throw (IO.userError "key exchange: a message too long for the buffer")
   Hw.store l.buffer (push32 (push32 (push32 ByteArray.empty kind) message.size.toUInt32) 0x10 ++ message)
-  l.card.write mailbox requestThere
-  let answered ← waitFor patience do return (← l.card.read mailbox) == answerThere
-  if !answered then
-    throw (IO.userError s!"key exchange: no answer (the register reads {hex (← l.card.read mailbox).toNat})")
+
+/-- What is in the buffer, taken as an answer: its kind and its bytes. -/
+def Link.take (l : Link) : IO (UInt32 × ByteArray) := do
   let head ← Hw.load l.buffer 12
   let size := (get32 head 4).toNat
   if get32 head 8 != 0x10 then throw (IO.userError s!"key exchange: an answer of version {hex (get32 head 8).toNat}")
   if 12 + size > usable then throw (IO.userError s!"key exchange: an answer that says it is {size} bytes long")
   return (get32 head 0, ← Hw.load (l.buffer + 12) size.toUSize)
+
+/-- One message sent and its answer awaited for `patience` milliseconds, before the firmware
+proper runs: the card is told through its register, and tells back the same way. Once the firmware
+runs, a message is put, the firmware is asked to pass it on, and the answer is taken. -/
+def Link.exchange (l : Link) (kind : UInt32) (message : ByteArray) (patience : Nat := 4000) : IO (UInt32 × ByteArray) := do
+  l.put kind message
+  l.card.write mailbox requestThere
+  let answered ← waitFor patience do return (← l.card.read mailbox) == answerThere
+  if !answered then
+    throw (IO.userError s!"key exchange: no answer (the register reads {hex (← l.card.read mailbox).toNat})")
+  l.take
 
 end Uniml.Gpu.Spdm

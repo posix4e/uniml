@@ -42,6 +42,22 @@ structure Keys where
   requestSalt : ByteArray
   responseKey : ByteArray
   responseSalt : ByteArray
+  /-- How many messages have gone each way under these keys. -/
+  sent : UInt64 := 0
+  received : UInt64 := 0
+  /-- The key in the card's last certificate, which signed the exchange. -/
+  cardX : Nat
+  cardY : Nat
+  /-- SHA-384 of the card's certificates as it sent them. -/
+  chain : ByteArray
+
+/-- What the card says it runs: the record of its measurements, and the bytes its signature is
+over (our request with our nonce in it, and its answer up to the signature). -/
+structure Measured where
+  record : ByteArray
+  blocks : Nat
+  signed : ByteArray
+  signature : ByteArray
 
 def fail {α : Type} (why : String) : IO α := throw (IO.userError s!"key exchange: {why}")
 
@@ -283,7 +299,51 @@ def establish (link : Spdm.Link) (random : Nat → IO ByteArray) (say : String �
   let (dataResponseKey, dataResponseSalt) := cipher (expand master 48 "rsp app data" second)
   return { exported := (expand master 48 "exp master" second).extract 0 32, session,
            requestKey := dataRequestKey, requestSalt := dataRequestSalt,
-           responseKey := dataResponseKey, responseSalt := dataResponseSalt }
+           responseKey := dataResponseKey, responseSalt := dataResponseSalt,
+           cardX, cardY, chain := Tls.Sha512.hash384 chain }
+
+/-- The card's measurements of what it runs, asked for inside the session with 32 bytes of our
+choosing, and held to the card's signature with the key that signed the exchange. What the
+measurements ought to be is not known here: that is for whoever reads them to hold against what
+NVIDIA publishes for its firmware. -/
+def measurements (keys : Keys) (nonce : ByteArray) (exchange : ByteArray → IO (UInt32 × ByteArray)) : IO (Measured × Keys) := do
+  if nonce.size != 32 then fail "a nonce for measurements is 32 bytes"
+  -- All of them, signed, from slot 0.
+  let request := ByteArray.mk #[0x11, 0xe0, 0x01, 0xff] ++ nonce ++ ByteArray.mk #[0]
+  let (kind, record) ← exchange (secure keys.session keys.requestKey keys.requestSalt keys.sent request)
+  if kind != 1 then fail s!"an answer of kind {kind} where a secured one was expected"
+  let answer ← match reveal keys.session keys.responseKey keys.responseSalt keys.received record with
+    | .ok answer => pure answer
+    | .error why => fail why
+  let keys := { keys with sent := keys.sent + 1, received := keys.received + 1 }
+  if answer.size ≥ 4 && answer.get! 1 == 0x7f then
+    fail s!"the card answered the request for measurements with an error ({hex (answer.get! 2).toNat 2}, {hex (answer.get! 3).toNat 2})"
+  if answer.size < 8 || answer.get! 0 != 0x11 || answer.get! 1 != 0x60 then
+    fail s!"asked for measurements, the card answered {hexOf (answer.extract 0 (min answer.size 8))}"
+  let length := (answer.get! 5).toNat + (answer.get! 6).toNat * 256 + (answer.get! 7).toNat * 65536
+  if 8 + length + 32 + 2 > answer.size then fail "measurements longer than the answer they are in"
+  let ownSize := (get16 answer (8 + length + 32)).toNat
+  if answer.size != 8 + length + 32 + 2 + ownSize + 96 then
+    fail s!"measurements in {answer.size} bytes, of which {length} of record and {ownSize} of the card's own data"
+  let signed := request ++ answer.extract 0 (answer.size - 96)
+  let signature := answer.extract (answer.size - 96) answer.size
+  if !Tls.Ecdsa.verify Tls.Ecdsa.p384 keys.cardX keys.cardY (Tls.Sha512.hash384 signed)
+      (Tls.natOf (signature.extract 0 48)) (Tls.natOf (signature.extract 48 96)) then
+    fail "the card's signature on its measurements is not by the key in its certificate"
+  return ({ record := answer.extract 8 (8 + length), blocks := (answer.get! 4).toNat, signed, signature }, keys)
+
+/-- The measurements one to a line: its number, its kind, and the value. -/
+def Measured.lines (m : Measured) : Array String := Id.run do
+  let mut out := #[]
+  let mut at_ := 0
+  for _ in [0:m.blocks] do
+    if at_ + 4 > m.record.size then break
+    let size := (get16 m.record (at_ + 2)).toNat
+    if at_ + 4 + size > m.record.size || size < 3 then break
+    let value := m.record.extract (at_ + 7) (at_ + 4 + size)
+    out := out.push s!"{m.record.get! at_}: kind {hex (m.record.get! (at_ + 4)).toNat 2}, {value.size} bytes: {hexOf (value.extract 0 (min value.size 48))}"
+    at_ := at_ + 4 + size
+  return out
 
 /-- One of NVIDIA's keys: 32 bytes out of the exported secret, for a purpose named in plain letters. -/
 def Keys.named (keys : Keys) (label : String) : ByteArray := Tls.Hkdf.expand keys.exported label.toUTF8 32

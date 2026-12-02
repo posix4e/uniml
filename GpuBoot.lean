@@ -262,6 +262,33 @@ def channelTrial (running : Running) : Job (Runner × String) := do
   let (runner, more) ← programTrial runner ticksAMilli
   return (runner, told ++ more)
 
+/-- In confidential mode: what of card memory can be reached, and how. -/
+def hiddenTrial (running : Running) (top : UInt64) : Job String := do
+  let mut told := ""
+  let scratch := top - 0x100000
+  let step (what : String) (action : Job String) : Job String := do
+    let before ← Efi.millis
+    let said ← try action catch e => pure s!"FAILED: {words e}"
+    let line := s!"{what}: {said} ({(← Efi.millis) - before} ms)"
+    tell line
+    return line ++ "\n"
+  told := told ++ (← step "card memory set by the firmware, then read by it" do
+    cardSet scratch 4096 0x5a
+    return shown ((← cardRead scratch 32)))
+  let pattern := ByteArray.mk ((Array.range 64).map fun i => (i * 3 + 1).toUInt8)
+  told := told ++ (← step "64 bytes written by way of the firmware, then read back" do
+    cardWrite (scratch + 0x200) pattern
+    let back ← cardRead (scratch + 0x200) 64
+    return if back == pattern then "the same" else s!"not the same: {shown back}")
+  told := told ++ (← step "a word written through the opening, read by way of the firmware" do
+    poke (scratch + 0x400) 0x600dcafe
+    return shown (← cardRead (scratch + 0x400) 16))
+  told := told ++ (← step "what the opening shows of the 64 bytes" do
+    return s!"{hex (← peek (scratch + 0x200)).toNat} {hex (← peek (scratch + 0x204)).toNat}")
+  told := told ++ (← step "what the opening shows of its own word" do
+    return s!"{hex (← peek (scratch + 0x400)).toNat}")
+  return told
+
 def tryChannel (m : Machine) : IO (Machine × String) := do
   let some running := m.running | return (m, "the card is not started\n")
   if m.channelTried then return (m, "a channel has been tried once already on this start\n")
@@ -272,6 +299,18 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
   let direct ← Hw.openDirect (m.card.registers + 0x00700000) (0x100000 : USize)
   tell (if direct then "the processor reaches the card's memory opening itself" else "the card's memory opening is reached by asking the host each time")
   let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((16 : UInt64) <<< 30), direct, say := tell }
+  if let some keys := running.keys then
+    -- Confidential mode: first, what of card memory can be reached at all.
+    let staging ← Hw.allocSecond 0x10000
+    if staging == 0 then return (m, "no shared memory left for the card\n")
+    let carrier : Carrier := { out := keys.named "cpu_gsp_dma", back := keys.named "gsp_cpu_dma",
+                               client := running.client, subdevice := running.subdevice, staging, room := 0x10000 }
+    try
+      let (told, world) ← (hiddenTrial running top).run { world with carrier := some carrier }
+      return ({ m with world := some world }, told)
+    catch e =>
+      tell s!"FAILED: {words e}"
+      return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
   try
     let ((runner, told), world) ← (channelTrial running).run world
     say s!"gpu-boot: {told}"

@@ -53,6 +53,8 @@ structure Running where
   /-- The memory the firmware reports as usable: where each stretch starts and ends. -/
   regions : Array (UInt64 × UInt64)
   name : String
+  /-- In confidential mode, what was agreed with the card. -/
+  keys : Option Exchange.Keys := none
 
 /-- Shared memory holding `bytes`, zero to the end of its last page. -/
 def place (bytes : ByteArray) : IO UInt64 := do
@@ -262,6 +264,7 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   say s!"shared memory laid out: first-stage image at {hex fmcAt.toNat}, firmware table at {hex table.toNat}, queues at {hex queuesAt.toNat}"
   Fsp.run c fw.fmc fmcAt handover reserved
   say "the security processor accepted the first-stage image"
+  let mut agreed : Option Exchange.Keys := none
   if confidential then
     -- The card's main processor's registers become readable, then the first-stage image's part
     -- that does the key exchange says it is waiting (`trial/cc/README.md`, 1.2, steps 4 and 5).
@@ -282,6 +285,7 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     let started := (← Efi.millis).toNat
     let keys ← Exchange.establish link (fun n => Platform.random n.toUSize) say
     say s!"keys agreed with the card in {(← Efi.millis).toNat - started} ms (session {hex keys.session.toNat})"
+    agreed := some keys
     -- From here every message to the firmware and from it is hidden under keys made from what
     -- was agreed. The first two requests go now, and the card is told the keys are in use.
     q := { q with cipher := some { out := keys.named "cpu_gsp_locked_rpc", back := keys.named "gsp_cpu_locked_rpc" } }
@@ -322,10 +326,46 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   let count := min (get32 info.body 344).toNat 16
   for i in [0:count] do
     let at_ := 352 + i * 48
-    -- Not held back, and not the protected part.
-    if get64 info.body (at_ + 16) == 0 && get8 info.body (at_ + 30) == 0 then
+    -- Not held back, and not the protected part. In confidential mode all of the card's memory is
+    -- the protected part, and that is what there is to use.
+    if confidential then
+      say s!"memory from {hex (get64 info.body at_).toNat 12} to {hex (get64 info.body (at_ + 8)).toNat 12}: held back {hex (get64 info.body (at_ + 16)).toNat}, and of it the firmware says {shown (info.body.extract (at_ + 24) (at_ + 48))}"
+    if get64 info.body (at_ + 16) == 0 && (confidential || get8 info.body (at_ + 30) == 0) then
       usable := usable.push (get64 info.body at_, get64 info.body (at_ + 8))
+  let client := get32 info.body 1600
+  let subdevice := get32 info.body 1608
+  if let some keys := agreed then
+    -- What the card says it runs, signed by it over 32 bytes it could not have known. Now that
+    -- the firmware runs, a message for the card's side of the exchange is put in the buffer and
+    -- the firmware is asked to pass it on (`trial/cc/README.md`, 2.3).
+    let link : Spdm.Link := { card := c, buffer := exchangeAt }
+    let asked := (← Efi.millis).toNat
+    let mut passed := q
+    let nonce ← Platform.random 32
+    -- The queues cannot be carried out of the function given to `measurements`, so the request
+    -- is made here around it: put, ask, take.
+    let request := ByteArray.mk #[0x11, 0xe0, 0x01, 0xff] ++ nonce ++ ByteArray.mk #[0]
+    link.put 1 (Exchange.secure keys.session keys.requestKey keys.requestSalt keys.sent request)
+    let mut ask := zeros 24
+    ask := set32 ask 0 client
+    ask := set32 ask 4 subdevice
+    ask := set32 ask 8 0x20800ad9
+    ask := set32 ask 16 192
+    passed ← passed.push c 76 (ask ++ set8 (zeros 192) 4 3)
+    let (answer, after) ← await passed 76 4000 say
+    passed := after
+    q := passed
+    if get32 answer.body 12 != 0 then
+      say s!"the firmware would not pass a message to the card's side of the exchange ({hex (get32 answer.body 12).toNat})"
+    else if answer.body.size ≥ 24 + 192 && get32 answer.body (24 + 168) != 0 then
+      say s!"the card's side of the exchange refused the message ({hex (get32 answer.body (24 + 168)).toNat})"
+    else
+      let (measured, keys) ← Exchange.measurements keys nonce (fun _ => link.take)
+      agreed := some keys
+      say s!"the card's measurements in {(← Efi.millis).toNat - asked} ms: {measured.blocks} of them in {measured.record.size} bytes, signed by the key in its certificate; SHA-384 of what it signed {Exchange.hexOf (Tls.Sha512.hash384 measured.signed)}"
+      for line in measured.lines do say s!"measurement {line}"
   return { queues := q, memory, regions := usable, name := text (info.body.extract 1260 1324),
-           client := get32 info.body 1600, device := get32 info.body 1604, subdevice := get32 info.body 1608 }
+           client := get32 info.body 1600, device := get32 info.body 1604, subdevice := get32 info.body 1608,
+           keys := agreed }
 
 end Uniml.Gpu

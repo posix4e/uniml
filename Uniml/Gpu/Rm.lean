@@ -18,6 +18,21 @@ namespace Uniml.Gpu
 
 open Kernel
 
+/-- In confidential mode the processor does not reach card memory. Bytes go to it and come from
+it by asking the firmware, through shared memory, hidden under a key for each direction
+(`trial/cc/README.md`, 6.6). -/
+structure Carrier where
+  out : ByteArray
+  back : ByteArray
+  sent : UInt64 := 0
+  received : UInt64 := 0
+  /-- The firmware's own handles, which this request is made on. -/
+  client : UInt32
+  subdevice : UInt32
+  /-- Shared memory the bytes cross in, and how much of it there is. -/
+  staging : UInt64
+  room : Nat
+
 /-- What work on a started card is done against. -/
 structure World where
   card : Card
@@ -30,6 +45,8 @@ structure World where
   shown : UInt64 := 0xffffffffffffffff
   /-- The processor reaches the opening itself, without asking the host for each four bytes. -/
   direct : Bool := false
+  /-- Set in confidential mode. -/
+  carrier : Option Carrier := none
   say : String → IO Unit
 
 abbrev Job := StateT World IO
@@ -145,6 +162,48 @@ def clear (address : UInt64) (bytes : Nat) : Job Unit := do
         card.write (r + (4 * i).toUInt32) 0
     at_ := at_ + run.toUInt64
     left := left - run
+
+/-! ## Card memory by way of the firmware, in confidential mode -/
+
+/-- One request to move or set bytes. A place is where it starts, how long it is, and whether it is
+card memory (2) or this machine's (1). -/
+def carry (k : Carrier) (source target : UInt64 × UInt32) (bytes : Nat) (tag : ByteArray) (set_ : Option UInt32 := none) : Job ByteArray := do
+  let place (p : UInt64 × UInt32) : ByteArray :=
+    set32 (set64 (set64 (zeros 0x20) 0x00 p.1) 0x08 bytes.toUInt64) 0x18 p.2
+  let mut last := set64 (zeros 16) 0 bytes.toUInt64
+  match set_ with
+  | some value => last := set32 (set32 last 8 value) 12 1
+  | none => pure ()
+  let b := place source ++ (tag ++ zeros 16).extract 0 16 ++ place target ++ last
+  control k.client k.subdevice 0x20800afa b
+
+/-- Writes `bytes` to card memory at `address`. -/
+def cardWrite (address : UInt64) (bytes : ByteArray) : Job Unit := do
+  let w ← get
+  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
+  if bytes.size > k.room then refuse "more bytes than cross in one request"
+  let (hidden, tag) := Crypto.Gcm.encrypt k.out (Cipher.nonce (k.sent + 1)) ByteArray.empty bytes
+  Hw.store k.staging hidden
+  set { w with carrier := some { k with sent := k.sent + 1 } }
+  discard <| carry k (k.staging, 1) (address, 2) bytes.size tag
+
+/-- Reads `bytes` bytes of card memory at `address`. -/
+def cardRead (address : UInt64) (bytes : Nat) : Job ByteArray := do
+  let w ← get
+  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
+  if bytes > k.room then refuse "more bytes than cross in one request"
+  let answer ← carry k (address, 2) (k.staging, 1) bytes (zeros 16)
+  let w ← get
+  let hidden ← Hw.load k.staging bytes.toUSize
+  let some plain := Crypto.Gcm.decrypt? k.back (Cipher.nonce (k.received + 1)) ByteArray.empty hidden (answer.extract 0x20 0x30)
+    | refuse s!"card memory came back and does not open under the agreed key (tag {shown (answer.extract 0x20 0x30)}, first bytes {shown (hidden.extract 0 16)})"
+  set { w with carrier := some { k with received := k.received + 1 } }
+  return plain
+
+/-- Sets `bytes` bytes of card memory at `address` to `value`. -/
+def cardSet (address : UInt64) (bytes : Nat) (value : UInt32) : Job Unit := do
+  let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
+  discard <| carry k (0, 0) (address, 2) bytes (zeros 16) (some value)
 
 /-- Card memory of our own: whole pages, aligned, zeroed unless told not to. -/
 def grab (bytes : Nat) (aligned : Nat := 4096) (zeroed : Bool := true) : Job UInt64 := do
