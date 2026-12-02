@@ -14,6 +14,18 @@ require «silo-os» from git "https://github.com/posix4e/cluck" @ "f2c73d6066bf6
 @[default_target]
 lean_lib Uniml
 
+/-- The unikernel's own cryptography (hashes, signatures checked, certificates read), built here from
+its source where the unikernel's checkout has it. It is in a package of the unikernel's, `evm`, that
+also holds an Ethereum client; requiring that package would bring the client and what it needs. These
+files import none of it. -/
+lean_lib Tls where
+  srcDir := ".lake" / "packages" / "silo-os" / "evm"
+
+/-- The one file of the unikernel's fast byte access that its cryptography is written over. -/
+lean_lib Fast where
+  srcDir := ".lake" / "packages" / "silo-os" / "evm"
+  roots := #[`Fast.Bytes]
+
 /-- The platform as an ordinary process, from the unikernel's own source. An ordinary process has no
 hardware; these are there so that a program links and can be type-checked and built by `lake build`. -/
 target platformHosted pkg : System.FilePath := do
@@ -51,3 +63,7 @@ lean_exe «gpu-probe» where
 /-- Checks of what running a model needs that can be made without a card. -/
 lean_exe «model-check» where
   root := `ModelCheck
+
+/-- Checks of the cryptography written here against published examples. -/
+lean_exe «crypto-check» where
+  root := `CryptoCheck

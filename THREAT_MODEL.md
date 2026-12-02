@@ -58,6 +58,22 @@ domain holds here, with these additions.
   gives wrong ids, not a wrong program: every number read from it is checked against its size. Text
   from a user is tokenized with `plainIds`, which never yields the model's control words, however the
   text is written.
+- **Cryptography for the card's key exchange is written here, and is not yet in any image.**
+  `Uniml/Crypto/`: AES-256 in Galois/Counter Mode, HMAC and HKDF over SHA-384, and the exchange on
+  P-384. They are here because the card's firmware speaks nothing else and nobody else's library may
+  go in the image. They are held to published examples and to an independent implementation
+  (`crypto-check`), which shows they compute the right thing on those inputs and nothing more. They
+  are written so that no secret decides a branch or a memory address: AES works its S-box out
+  instead of looking it up, the tag's multiplication and the curve's ladder choose under masks, the
+  secret number is never a `Nat`. Nothing checks that property; the unikernel has a checker for its
+  small language (`Mini/Constant.lean`) that this code is not written in. What Lean's compiler and
+  the C compiler make of it is not examined either. The secret number for an exchange has to come
+  from the platform's randomness, which is not wired in yet.
+- **The unikernel's own cryptography is built from its source in place.** SHA-384, signature
+  checking and certificate reading are silo-os's `evm/Tls`, compiled by this repository's
+  `lakefile.lean` from the checkout Lake makes, at the pinned commit. No copy is kept, so there is
+  nothing to drift; the cost is that this repository's build reaches into another package's
+  directory.
 - **The SHA-256 is a copy.** `Uniml/Sha256.lean` and `Uniml/Sha256Bytes.lean` are silo-os's files,
   copied with their namespace changed because the package they live in brings much else. A fix there
   does not arrive here by itself. `lake exe model-check` holds the copy to the standard's examples.

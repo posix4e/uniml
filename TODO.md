@@ -101,6 +101,18 @@ All on 2026-12-02.
   whether the processor's certificate is revoked or its firmware out of date. And the statement is
   the guest's word for what it sent the card and what came back: the card in this mode vouches for
   nothing. Two runs, two questions, each on a start of its own.
+- **The cryptography the card's key exchange needs, in Lean, checked without a card.** 2026-12-02,
+  as an ordinary process (`lake exe crypto-check`). AES-256 one block (FIPS 197's example); AES-256
+  in Galois/Counter Mode (the mode's published cases 13 and 14, and 200 bytes with 37 beside them
+  against Python's `cryptography`; opening refuses when one bit of the tag, the hidden bytes, the
+  data beside, the nonce or the key is changed); HMAC-SHA-384 (RFC 4231's second case) and
+  HKDF-SHA-384 (against the same package); the P-384 exchange (the base point, two public halves
+  and the shared secret from both sides against the same package; a point off the curve and
+  coordinates not below the prime refused). `Uniml/Crypto/`. No secret decides a branch or an
+  address in any of it, by how it is written; nothing measures that. SHA-384 and certificates are
+  the unikernel's own, built from its source in place (`lakefile.lean`).
+  Not yet used by anything: nothing in an image calls it. AES here is slow by design (no table,
+  some tens of microseconds a block), right for messages to the firmware and wrong for weights.
 - **Qwen's tokenizer in Lean gives the reference's ids.** 2026-12-02, as an ordinary process
   (`lake exe model-check tokens.bin reference.txt`), not yet in the guest. `Uniml/Text/` cuts text as
   the model's `tokenizer.json` says (its pattern written out by hand; there is no regular expression
@@ -331,7 +343,8 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    steps where the 3 microseconds a job costs is most of it, the two serial scans that pick the
    token, wider loads), a model worth using, and a long context. Test: the reference ids still, and
    tokens a second against llama.cpp's 311 over Mesa and 633 with CUDA.
-3. Confidential mode from Lean: the start with the other signature, the handshake, the card's
+3. Confidential mode from Lean: the start with the other signature, the handshake (its cryptography
+   is written and checked, above; the messages are not), the card's
    attestation checked, one encrypted request, then a program launched. If the last cannot be made to
    work we say so and stop there.
 4. Speed, against the tables above.
