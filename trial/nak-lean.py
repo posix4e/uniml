@@ -8,7 +8,8 @@
 One Lean name for each program in the file, in order; with none given, each program's own name is
 used (sum_parts becomes sumParts). A program's threads to a group are read from its source
 (local_size_x), 64 if it does not say, and the branch registers it uses from a line that says so,
-none if there is no such line. The file's last line is the Mesa commit the compiler was
+none if there is no such line. Where a source is compiled more than one way, a line that says how
+(`compiled:`) is carried into the program's comment. The file's last line is the Mesa commit the compiler was
 built from.
 """
 import re
@@ -42,11 +43,14 @@ def main():
     for line in text:
         m = re.match(r"program (\S+)", line)
         if m:
-            cur = {"id": m.group(1), "source": [], "words": [], "registers": None, "group": 64, "barriers": 0}
+            cur = {"id": m.group(1), "source": [], "words": [], "registers": None, "group": 64, "barriers": 0, "compiled": None}
             programs.append(cur)
             continue
         if cur is None:
             continue
+        m = re.match(r"\s+compiled: (.*)", line)
+        if m:
+            cur["compiled"] = m.group(1)
         m = re.match(r"\s+source: ?(.*)", line)
         if m:
             cur["source"].append(m.group(1))
@@ -89,6 +93,9 @@ def main():
             sys.exit(f"{p['id']}: its source would end a Lean comment")
         out.append("")
         out.append("/--")
+        if p["compiled"]:
+            out.append(f"Compiled to SPIR-V with `{p['compiled']}`.")
+            out.append("")
         out.append("```")
         out += p["source"]
         out.append("```")
