@@ -25,6 +25,26 @@ One host with Intel TDX (two Xeon Gold 6526Y, Linux 7.0, QEMU 10.2.1) and one NV
 
 All on 2026-12-02.
 
+- **The unikernel starts the card's firmware, in a trust domain.** `gpu-boot` under
+  `scripts/run-gpu`, then `scripts/send-firmware /lib/firmware/nvidia` (firmware 570.144, the files
+  Ubuntu ships for the open driver). The guest claims a virtio network card and the H100 together,
+  takes the three files over its own TCP (60.6 MB, the largest straight into memory shared with the
+  card), hands the first to the card's security processor, which accepts it, and waits. The card's
+  main processor comes up running the firmware and the firmware says so through the message queues.
+  Asked what it has, it answers "NVIDIA H100 NVL" and one stretch of usable memory of 95,572 MiB;
+  the card's own register says 95,830 MiB. From the request to the answer took 1,944, 1,932 and
+  1,928 ms in three runs. Each run was a fresh guest; QEMU resets the card between guests.
+
+  This is the card being driven with no Linux and no NVIDIA driver in the guest: under 900 lines of
+  Lean after the open Linux driver's start-up path. The card is in its ordinary mode, so none of it
+  is private.
+
+  While starting, the firmware logs one failed check of its own, naming
+  `NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_0_GFW_BOOT_PROGRESS`. It comes up all the same. We have not
+  looked at whether the open Linux driver sees the same.
+- **Network card and graphics card work together in the unikernel.** The same runs: both claimed,
+  each with its own shared memory, and 60 MB arrives over one while the other is held.
+
 - **The unikernel finds the card in a trust domain.** `gpu-probe` under `scripts/run-gpu`, with the
   firmware told to leave 256 GiB above 4 GiB for address ranges. It sees 8 PCI devices and claims the
   card as a second device beside the place a network card has. 256 MiB of memory is shared with the
@@ -146,8 +166,13 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 ## Not run
 
 - The card's attestation in confidential mode, fetched and verified.
-- The probe with a network card claimed and working beside the graphics card.
-- The open stack inside a trust domain. The runs above were in an ordinary VM.
+- The start in confidential mode. The firmware file has a second signature for this card in that
+  mode (`.fwsignature_cc_gh100`), which the open Linux driver does not use; that may be the whole of
+  why it stops there, or not. Not tried.
+- A start with anything wrong on purpose: a file with a bad signature, a card already started.
+- What nouveau does after the firmware is up that is skipped here: telling the card of a page to
+  flush writes through, and its interrupts. Nothing has needed them yet.
+- The open stack inside a trust domain. The Qwen runs above were in an ordinary VM.
 - The reference token ids against the open stack's output. The check so far is the text.
 - More than two runs of the open stack's benchmark, or more than one of CUDA's (each run is
   llama-bench's three repetitions).
@@ -156,10 +181,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. Network card and graphics card claimed together in the unikernel.
-3. Start the card's firmware from Lean. Test: the firmware reports it is up and says 94 GB.
-4. A program on the card from Lean, then Qwen, in ordinary mode and stated as not private. Test: the
-   reference token ids.
-5. Confidential mode from Lean: the handshake, the card's attestation checked, one encrypted request,
-   then a program launched. If the last cannot be made to work we say so and stop there.
-6. Speed, against the tables above.
+2. A program on the card from Lean, in ordinary mode: memory, a channel, a job launched as the
+   recorded launches above are. Test: two small programs match a reference bit for bit.
+3. Qwen from Lean, in ordinary mode and stated as not private. Test: the reference token ids.
+4. Confidential mode from Lean: the start with the other signature, the handshake, the card's
+   attestation checked, one encrypted request, then a program launched. If the last cannot be made to
+   work we say so and stop there.
+5. Speed, against the tables above.

@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Sends an H100's three firmware files to a running gpu-boot image and tells it to start the card.
+
+    scripts/send-firmware /lib/firmware/nvidia [version] [host:port]
+
+The files are those Linux distributions ship for the open driver, under nvidia/gh100/gsp and
+nvidia/ga102/gsp, packed with zstd or not. The version defaults to 570.144, the address to
+127.0.0.1:5035, where scripts/run-gpu forwards the guest's port 5005.
+
+What is sent: a letter (f first-stage image, b boot loader, g the firmware proper, s start), four
+bytes of length, the bytes. What comes back is text, printed as it arrives. The files are NVIDIA's
+and signed; the card checks them. Nothing here does.
+"""
+import os
+import socket
+import subprocess
+import sys
+
+
+def read(root, family, name, version):
+    path = os.path.join(root, family, "gsp", f"{name}-{version}.bin")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return f.read()
+    if os.path.exists(path + ".zst"):
+        return subprocess.run(["zstd", "-d", "-c", "-q", os.path.realpath(path + ".zst")],
+                              check=True, stdout=subprocess.PIPE).stdout
+    sys.exit(f"send-firmware: no {path} or {path}.zst")
+
+
+def main():
+    if not 2 <= len(sys.argv) <= 4:
+        sys.exit(__doc__)
+    root = sys.argv[1]
+    version = sys.argv[2] if len(sys.argv) > 2 else "570.144"
+    host, _, port = (sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1:5035").rpartition(":")
+    files = [(b"f", read(root, "gh100", "fmc", version)),
+             (b"b", read(root, "gh100", "bootloader", version)),
+             (b"g", read(root, "ga102", "gsp", version))]
+    with socket.create_connection((host, int(port)), timeout=120) as s:
+        for letter, body in files:
+            s.sendall(letter + len(body).to_bytes(4, "big") + body)
+        s.sendall(b"s" + (0).to_bytes(4, "big"))
+        s.shutdown(socket.SHUT_WR)
+        while True:
+            said = s.recv(65536)
+            if not said:
+                break
+            sys.stdout.write(said.decode("utf-8", "replace"))
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

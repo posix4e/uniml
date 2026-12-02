@@ -165,6 +165,22 @@ static lean_obj_res windows(size_t slot) {
 lean_obj_res silo_hw_windows(void) { return windows(0); }
 lean_obj_res silo_hw_windows_second(void) { return windows(1); }
 
+// Where the second device really is, for a card whose firmware asks to be told: the addresses of its
+// six windows in this machine's memory, then its segment, bus, device and function as the firmware
+// gives them. Numbers only; nothing can be reached with them.
+lean_obj_res silo_hw_where_second(void) {
+    typedef Status (EFIAPI *Location)(PciIo *, size_t *, size_t *, size_t *, size_t *);
+    Device *device = &devices[1];
+    size_t place[4] = {0, 0, 0, 0};
+    if (device->pci && ((Location)device->pci->get_location)(device->pci, &place[0], &place[1], &place[2], &place[3]) != 0)
+        place[0] = place[1] = place[2] = place[3] = 0;
+    lean_object *r = lean_alloc_array(10, 10);
+    for (size_t i = 0; i < 6; i++)
+        lean_array_cptr(r)[i] = lean_box_uint64(device->pci ? device->window_start[i] : 0);
+    for (size_t i = 0; i < 4; i++) lean_array_cptr(r)[6 + i] = lean_box_uint64(place[i]);
+    return r;
+}
+
 // Which device and which of its windows an address is in. Stops the machine if it is in none.
 static Device *window_of(uint64_t address, uint8_t width, uint8_t *bar_out) {
     uint64_t number = (address >> 32) - 1, slot = number >> 3, bar = number & 7, offset = address & 0xffffffff;

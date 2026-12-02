@@ -7,11 +7,11 @@ guest runs the model on the card and seals the answer back. A quote from the pro
 program ran and which weights it loaded. There is no Linux in the guest, no NVIDIA driver and no CUDA:
 the guest is one small program that drives the card itself.
 
-**It does not do that yet.** Today the unikernel finds and claims an NVIDIA H100 inside a trust domain
-and reads it. It starts nothing on the card and runs no model. Separately, in an ordinary Linux guest,
-Qwen runs on the same card with no NVIDIA software but the card's firmware, which is where the card's
-programs will come from. `TODO.md` says what was measured, what failed and what comes next. Read it
-before believing anything here.
+**It does not do that yet.** Today the unikernel, inside a trust domain, claims an NVIDIA H100 beside
+its network card, starts the card's firmware and is told by it what the card is. It runs no program on
+the card and no model. Separately, in an ordinary Linux guest, Qwen runs on the same card with no
+NVIDIA software but the card's firmware, which is where the card's programs will come from. `TODO.md`
+says what was measured, what failed and what comes next. Read it before believing anything here.
 
 ## What is in the guest
 
@@ -35,26 +35,39 @@ its ordinary mode shares memory with the guest that the host can read. Any resul
 On x86-64 Linux with [elan](https://github.com/leanprover/elan):
 
     lake build                        # type-checks and builds everything as ordinary programs
-    scripts/build-efi tdx gpu-probe   # the image for a trust domain
+    scripts/build-efi tdx gpu-boot    # the image for a trust domain
 
-To run the probe you need a host with Intel TDX, QEMU with TDX support, the trust domain firmware
-built as silo-os's `TDX.md` describes, and an NVIDIA card bound to `vfio-pci`:
+To run it you need a host with Intel TDX, QEMU with TDX support, the trust domain firmware built as
+silo-os's `TDX.md` describes, and an NVIDIA H100 bound to `vfio-pci`:
 
-    SILO_GPU=0000:0d:00.0 SILO_TDVF=/path/to/OVMF.fd scripts/run-gpu gpu-probe
+    SILO_GPU=0000:0d:00.0 SILO_TDVF=/path/to/OVMF.fd scripts/run-gpu gpu-boot
+    scripts/send-firmware /lib/firmware/nvidia          # beside it, once it says it is serving
 
-It prints every PCI device the guest sees, claims the card, prints its three address ranges and two
-identity registers, and checks that memory shared with the card holds what is written to it. It only
-reads the card.
+The first starts the guest, which claims the card and its network card and waits. The second sends it
+the card's three firmware files, as Linux distributions ship them for the open driver, and tells it to
+start the card. The guest answers with what the firmware reported:
+
+    the firmware is up; it calls the card: NVIDIA H100 NVL
+    the card says it has 95830 MiB
+    usable memory from 000000000000 to 0017554bffff: 95572 MiB
+    started in 1944 ms
+
+`gpu-probe`, built and run the same way, only reads the card: every PCI device the guest sees, the
+card's three address ranges and two identity registers, and whether memory shared with the card holds
+what is written to it. `lake exe firmware-check fmc.bin bootloader.bin gsp.bin` reads the firmware
+files as the guest does, with no card.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `Uniml/` | Lean added to the unikernel: the second device today |
-| `GpuProbe.lean` | The probe |
+| `Uniml/HwSecond.lean` | A second claimed device, added to the unikernel's way to hardware |
+| `Uniml/Gpu/` | The card's driver, as far as it goes: reading the firmware files, the card's security processor, the firmware's message queues, the start |
+| `GpuBoot.lean` | Starts the card's firmware from files sent over TCP |
+| `GpuProbe.lean`, `FirmwareCheck.lean` | The probe, and the check of the file reading |
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |
-| `scripts/` | Building the image, running it with a card passed through |
+| `scripts/` | Building the image, running it with a card passed through, sending it the firmware |
 | `trial/` | From the measurements in `TODO.md`, run in ordinary Linux guests: scripts, a small Vulkan test, and a two-line patch that makes Mesa's open driver work on this card |
 
 ## Licence

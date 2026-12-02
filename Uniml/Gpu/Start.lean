@@ -1,0 +1,273 @@
+import Uniml.Gpu.Queue
+
+/-! # Starting the card's firmware
+
+What has to be in memory shared with the card before its security processor is asked to start it, the
+asking, and the wait for the firmware to say it is up. After nouveau's `gsp/gh100.c` and
+`gsp/rm/r535/gsp.c`, for firmware 570.144.
+
+The firmware runs on the card. It is not this program's and is not trusted by it for anything but
+doing what a graphics card does. In the card's ordinary mode, which is all that is here, everything
+below crosses memory the host can read and write. -/
+
+namespace Uniml.Gpu
+
+open Kernel
+
+/-- The three firmware files as a start needs them: two read into parts, and the third where it lies
+in shared memory. -/
+structure Firmware where
+  fmc : Fmc
+  loader : Loader
+  /-- Where the firmware proper lies, a whole number of pages from a page boundary. -/
+  image : UInt64
+  imageBytes : Nat
+  /-- The signature that goes with this kind of card, as the file has it. -/
+  signature : ByteArray
+
+/-- What is known of the machine the card sits in, for the firmware to be told. -/
+structure Seat where
+  /-- Where the card's three address ranges are in the machine's memory. -/
+  registers : UInt64
+  memory : UInt64
+  instance_ : UInt64
+  /-- Bus, device and function as one number. -/
+  place : UInt32
+  /-- Device and vendor, and the same of the board, as the card's configuration gives them. -/
+  identity : UInt32
+  board : UInt32
+  revision : UInt32
+
+/-- A running firmware: the queues, and what it said of itself. -/
+structure Running where
+  queues : Queues
+  /-- Bytes of memory the card has, as its registers say. -/
+  memory : UInt64
+  /-- The handles the firmware made for this side to ask it things with. -/
+  client : UInt32
+  device : UInt32
+  subdevice : UInt32
+  /-- The memory the firmware reports as usable: where each stretch starts and ends. -/
+  regions : Array (UInt64 × UInt64)
+  name : String
+
+/-- Shared memory holding `bytes`, zero to the end of its last page. -/
+def place (bytes : ByteArray) : IO UInt64 := do
+  let at_ ← Hw.allocSecond (max bytes.size 1).toUSize
+  if at_ == 0 then throw (IO.userError "no shared memory left for the card")
+  Hw.store at_ bytes
+  return at_
+
+/-- A name of up to eight letters as one number, first letter highest. -/
+def tag (name : String) : UInt64 := name.toUTF8.foldl (fun n b => n <<< 8 ||| b.toUInt64) 0
+
+/-- A buffer the firmware logs into: 64 KiB, with the addresses of its own pages from its second word
+on. Its first word is the firmware's, to say how far it has written. -/
+def logBuffer : IO UInt64 := do
+  let at_ ← place (zeros 0x10000)
+  let mut pages := ByteArray.empty
+  for i in [0:16] do
+    pages := push64 pages (at_ + (i * page).toUInt64)
+  Hw.store (at_ + 8) pages
+  return at_
+
+/-- The three-level table by which the firmware finds its own image in this machine's memory: a page
+naming a page that names the pages that name the image's pages. -/
+def imageTable (image : UInt64) (bytes : Nat) : IO UInt64 := do
+  let leaves := roundUp (bytes / page * 8) page
+  if leaves > 512 * page then throw (IO.userError "firmware: larger than its table can name")
+  let mut entries := ByteArray.empty
+  for i in [0:roundUp bytes page / page] do
+    entries := push64 entries (image + (i * page).toUInt64)
+  let low ← place (entries ++ zeros (leaves - entries.size))
+  let mut middle := ByteArray.empty
+  for i in [0:leaves / page] do
+    middle := push64 middle (low + (i * page).toUInt64)
+  let middleAt ← place (middle ++ zeros (page - middle.size))
+  place (push64 .empty middleAt ++ zeros (page - 8))
+
+/-- What the firmware is told of the machine. -/
+def systemInfo (seat : Seat) : ByteArray := Id.run do
+  let mut b := zeros 928
+  b := set64 b 0 seat.registers
+  b := set64 b 8 seat.memory
+  b := set64 b 16 seat.instance_
+  b := set64 b 32 seat.place.toUInt64
+  -- The highest address a program may have, as Linux on this kind of processor has it.
+  b := set64 b 72 0x7ffffffff000
+  -- Where in its registers the card shows its own configuration.
+  b := set32 b 80 0x00092000
+  b := set32 b 84 0x1000
+  b := set32 b 88 seat.identity
+  b := set32 b 92 seat.board
+  b := set32 b 96 seat.revision
+  return b
+
+/-- The three settings nouveau gives the firmware: resets by the bus allowed, the card's
+configuration kept across them, and a card it has no name for started all the same. -/
+def settings : ByteArray := Id.run do
+  let names := #["RMSecBusResetEnable", "RMForcePcieConfigSave", "RMDevidCheckIgnore"]
+  let mut head := push32 (push32 .empty 0) names.size.toUInt32
+  let mut tail := ByteArray.empty
+  for name in names do
+    -- Where the name is, a number of four bytes, its value.
+    head := push32 (push32 (push32 (push32 head (8 + names.size * 16 + tail.size).toUInt32) 1) 1) 4
+    tail := tail ++ name.toUTF8 ++ zeros 1
+  let all := head ++ tail
+  return set32 all 0 all.size.toUInt32
+
+/-- The memory the firmware keeps for itself on the card, in bytes, for a card with `memory` bytes. -/
+def heapBytes (memory : UInt64) : Nat :=
+  let gigabytes := (memory.toNat + (1 <<< 30) - 1) >>> 30
+  (22 <<< 20) + (14 <<< 20) + roundUp (gigabytes * (96 <<< 10)) (1 <<< 20) + roundUp ((48 <<< 10) * 2048) (1 <<< 20)
+
+/-- The plain letters among `bytes`, up to the first zero. -/
+def text (bytes : ByteArray) : String := Id.run do
+  let mut s := ""
+  for b in bytes do
+    if b == 0 then break
+    if b ≥ 32 && b < 127 then s := s.push (Char.ofNat b.toNat)
+  return s
+
+/-- For reading by eye: a short run of bytes in sixteens, a long one as the runs of plain letters in it. -/
+def shown (bytes : ByteArray) : String := Id.run do
+  if bytes.size ≤ 64 then return String.join (bytes.toList.map fun b => hex b.toNat 2)
+  let mut all := ""
+  let mut run := ""
+  for b in bytes do
+    if b ≥ 32 && b < 127 then run := run.push (Char.ofNat b.toNat)
+    else
+      if run.length ≥ 4 then all := all ++ run ++ " | "
+      run := ""
+  return if run.length ≥ 4 then all ++ run else all
+
+/-- What the firmware sends unasked while it starts and after, with what to say of each. -/
+def notice (m : Message) : String :=
+  let what := match m.function with
+    | 0x1002 => "a list of register writes it wants done (NOT done)"
+    | 0x1003 => "an event"
+    | 0x1006 => "an error: " ++ text (m.body.extract 12 268)
+    | 0x100c => "a line of its log"
+    | 0x101c => "a note that its registers are locked or unlocked"
+    | 0x1020 => "a record"
+    | _ => "something"
+  s!"firmware sent {what} (kind {hex m.function.toNat 4}, {m.body.size} bytes): {shown m.body}"
+
+/-- Waits up to `ms` milliseconds for a message of kind `function`, passing over others and saying
+so with `say`. -/
+def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit) : IO Message := do
+  let end_ := (← Efi.millis).toNat + ms
+  for _ in [0:ms * 1000000] do
+    match ← q.pull with
+    | some m =>
+      if m.function == function then
+        if m.result != 0 then throw (IO.userError s!"firmware: request {function} failed with {hex m.result.toNat}")
+        return m
+      say (notice m)
+    | none =>
+      if (← Efi.millis).toNat > end_ then break
+      Hw.pause
+  throw (IO.userError s!"firmware: no message of kind {hex function.toNat 4} in {ms} ms")
+
+/-- Starts the firmware and returns when it has said it is up and what it has. `say` is given a line
+for each step. Once only: a card that has been started is started again only after a reset. -/
+def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : IO Running := do
+  if !(← Fsp.started c) then throw (IO.userError s!"security processor: not started (status {hex (← c.read Fsp.bootStatus).toNat})")
+  say "the card's security processor is up"
+  -- How much memory the card has, in megabytes, from a register that can be read before anything runs.
+  let memory := (← c.read 0x001183a4).toUInt64 <<< 20
+  say s!"the card says it has {memory >>> 20} MiB"
+  -- The first-stage image and the boot loader, where the card can read them.
+  let fmcAt ← place fw.fmc.image
+  let loaderAt ← place fw.loader.image
+  let signatureAt ← place (fw.signature ++ zeros (roundUp fw.signature.size 256 - fw.signature.size))
+  let table ← imageTable fw.image fw.imageBytes
+  -- What the firmware is given when it starts: three buffers to log into, and its arguments, which
+  -- say where the queues are.
+  let queuesAt ← place (zeros Queues.bytes)
+  let mut q ← Queues.lay queuesAt
+  let arguments ← place <| Id.run do
+    let mut b := zeros page
+    b := set64 b 0 queuesAt
+    b := set32 b 8 (Queues.bytes / page).toUInt32
+    b := set64 b 16 page.toUInt64
+    b := set64 b 24 (page + 0x40000).toUInt64
+    -- Its stack in its own data memory.
+    return set8 b 48 1
+  let mut regions := ByteArray.empty
+  for (name, at_, size) in [("LOGINIT", ← logBuffer, 0x10000), ("LOGINTR", ← logBuffer, 0x10000),
+                            ("LOGRM", ← logBuffer, 0x10000), ("RMARGS", arguments, page)] do
+    -- A name, where, how long, in one piece, in this machine's memory.
+    regions := push64 (push64 (push64 regions (tag name)) at_) size.toUInt64
+    regions := regions ++ ByteArray.mk #[1, 1, 0, 0, 0, 0, 0, 0]
+  let regionsAt ← place (regions ++ zeros (page - regions.size))
+  -- The first two requests wait in the queue for the firmware to find when it starts.
+  q ← q.push c 72 (systemInfo seat) (numbered := false)
+  q ← q.push c 73 settings (numbered := false)
+  -- The description of what is to be loaded and how the card's memory is to be laid out around it.
+  let reserved := 0x200000
+  let description ← place <| Id.run do
+    let mut b := zeros 256
+    b := set64 b 0 0xdc3aae21371a60b3
+    b := set64 b 8 1
+    b := set64 b 16 table
+    b := set64 b 24 fw.imageBytes.toUInt64
+    b := set64 b 32 loaderAt
+    b := set64 b 40 fw.loader.image.size.toUInt64
+    b := set64 b 48 fw.loader.codeOffset.toUInt64
+    b := set64 b 56 fw.loader.dataOffset.toUInt64
+    b := set64 b 64 fw.loader.manifestOffset.toUInt64
+    b := set64 b 72 signatureAt
+    b := set64 b 80 (roundUp fw.signature.size 256).toUInt64
+    b := set64 b 104 reserved.toUInt64
+    b := set64 b 128 (heapBytes memory).toUInt64
+    b := set64 b 160 0x100000
+    return set64 b 192 (128 * 1024)
+  -- The first-stage image's own arguments: where that description is, and where the firmware's are.
+  let handover ← place <| Id.run do
+    let mut b := zeros 80
+    b := set32 b 8 1
+    b := set32 b 12 256
+    b := set64 b 16 description
+    b := set8 b 36 1
+    b := set32 b 40 2
+    return set64 b 48 regionsAt
+  say s!"shared memory laid out: first-stage image at {hex fmcAt.toNat}, firmware table at {hex table.toNat}, queues at {hex queuesAt.toNat}"
+  Fsp.run c fw.fmc fmcAt handover reserved
+  say "the security processor accepted the first-stage image"
+  -- The first-stage image runs with the card's main processor shut off from this side. It says it is
+  -- done by letting go; until then one of its registers holds where its arguments are, and afterwards
+  -- nothing, or an error.
+  let mut word : UInt32 := 0
+  let mut released := false
+  let end_ := (← Efi.millis).toNat + 8000
+  for _ in [0:8000000] do
+    word ← c.read 0x00110040
+    if word != 0 && word &&& 0xffffff00 == 0xbadf4100 then pure ()
+    else if word != 0 && ((← c.read 0x00110044).toUInt64 <<< 32 ||| word.toUInt64) != handover then released := true
+    else if (← c.read 0x001100f4) &&& 0x2000 == 0 then released := true
+    if released || (← Efi.millis).toNat > end_ then break
+  if !released then throw (IO.userError s!"first-stage image: it did not finish (register {hex word.toNat})")
+  if word != 0 then throw (IO.userError s!"first-stage image: it failed with {hex word.toNat}")
+  say "the first-stage image finished and let go of the main processor"
+  c.write 0x00110080 fw.loader.appVersion
+  let state ← c.read 0x00111388
+  if state &&& 0x80 == 0 then throw (IO.userError s!"the card's main processor is not running (state {hex state.toNat})")
+  say "the card's main processor is running the firmware"
+  let _ ← await q 0x1001 10000 say
+  say "the firmware says it is up"
+  -- What it has: asked with an empty form it fills in.
+  q ← q.push c 65 (zeros 1656)
+  let info ← await q 65 5000 say
+  if info.body.size < 1656 then throw (IO.userError s!"firmware: it described itself in {info.body.size} bytes")
+  let mut usable := #[]
+  let count := min (get32 info.body 344).toNat 16
+  for i in [0:count] do
+    let at_ := 352 + i * 48
+    -- Not held back, and not the protected part.
+    if get64 info.body (at_ + 16) == 0 && get8 info.body (at_ + 30) == 0 then
+      usable := usable.push (get64 info.body at_, get64 info.body (at_ + 8))
+  return { queues := q, memory, regions := usable, name := text (info.body.extract 1260 1324),
+           client := get32 info.body 1600, device := get32 info.body 1604, subdevice := get32 info.body 1608 }
+
+end Uniml.Gpu

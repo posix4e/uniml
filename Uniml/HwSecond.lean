@@ -27,6 +27,12 @@ def windowsSecond : BaseIO (Array Window) := do
   let raw ← windowsSecondRaw
   return (Array.range (raw.size / 2)).map fun i => { base := raw[2 * i]!, size := raw[2 * i + 1]! }
 
+/-- Where the second device really is, for a card whose firmware asks to be told: the addresses of its
+six windows in the machine's memory, then its segment, bus, device and function. All zero before it
+is claimed. -/
+@[extern "silo_hw_where_second"]
+opaque whereSecond : BaseIO (Array UInt64)
+
 /-- `size` bytes of zeroed memory the second device can be pointed at, page-aligned and never freed.
 Zero if its arena has no room left. -/
 @[extern "silo_hw_alloc_second"]

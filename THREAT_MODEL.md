@@ -6,8 +6,8 @@ aiming at, and keeps the two apart.
 ## As the code is
 
 The guest is silo-os at the commit `lakefile.lean` names, with one file of its C swapped (`boot/hw.c`)
-and one Lean module added (`Uniml/HwSecond.lean`). Everything silo-os's own `THREAT_MODEL.md` says of
-the EFI target in a trust domain holds here, with these additions.
+and Lean added (`Uniml/`). Everything silo-os's own `THREAT_MODEL.md` says of the EFI target in a trust
+domain holds here, with these additions.
 
 - **A second device can be claimed.** A program may take one more PCI device from the firmware than
   silo-os allows, with six windows and an arena of shared memory of its own, up to 1 GiB. Lean still
@@ -22,8 +22,18 @@ the EFI target in a trust domain holds here, with these additions.
 - **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
-- **The only program here reads.** `gpu-probe` starts nothing on the card and writes to none of its
-  registers. It is never in an image that serves anything.
+- **The card's firmware is NVIDIA's, closed, and not in the image.** `gpu-boot` is sent three files
+  over TCP by whoever can reach its port, and hands them to the card. It checks their shape and
+  nothing else: every offset and length in them is checked before use, and one checksum that guards
+  against a damaged file. It is the card's own security processor that checks NVIDIA's signature on
+  the first of them, and that one which checks the rest. So the sender is not trusted, and neither
+  is the firmware by the guest: it runs on the card, not in the guest, and what it writes into the
+  shared queues is read as untrusted bytes, lengths checked. The quote does not cover the firmware.
+- **Anyone who can reach the port can start the card, once.** There is no check of who is asking.
+  This is a trial program. It is never in an image that serves anything.
+- **The guest tells the firmware where the card is.** The addresses of the card's windows and its
+  place on the bus go to the firmware as the guest's firmware (TDVF) reported them. They are
+  numbers from the host's side and are passed on as such.
 
 ## What the project is aiming at
 

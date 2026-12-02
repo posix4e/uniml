@@ -1,0 +1,180 @@
+import Uniml.Gpu.Start
+import Kernel.Net.Serve
+import Platform
+
+/-! Starts the firmware of an NVIDIA H100 passed through to the guest, from a trust domain, and says
+what the firmware reports: the first thing a driver for the card has to do, and the proof that the
+card is being driven from here and not by Linux.
+
+The three firmware files (NVIDIA's, as Linux distributions ship them for the open driver) are not in
+the image. They are sent to it over TCP, port 5005, by `scripts/send-firmware`, and the largest goes
+straight into memory shared with the card. Then one more message says start. The card checks the files'
+signatures; this program does not, and does not need to trust who sent them.
+
+    scripts/build-efi tdx gpu-boot && scripts/run-gpu gpu-boot      and, beside it,
+    scripts/send-firmware /lib/firmware/nvidia
+
+What goes over the connection: a letter, four bytes of length (most significant first), then that many
+bytes. `f` is the first-stage image, `b` the boot loader, `g` the firmware proper, `s` (of no length)
+says start. Each is answered with lines of text.
+
+The card is in its ordinary mode: nothing here is private from the host. Never in an image that
+serves anything. -/
+
+open Kernel
+open Uniml.Gpu
+
+def say (line : String) : IO Unit := Platform.write (line ++ "\n").toUTF8
+
+/-- The signature in the firmware file that goes with this card in its ordinary mode. -/
+def signatureName : String := ".fwsignature_gh100"
+
+/-- What the machine has, for as long as it runs. -/
+structure Machine where
+  card : Card
+  seat : Seat
+  fmc : Option Fmc := none
+  loader : Option Loader := none
+  /-- Where the firmware proper was put as it arrived, and how much room was set aside there. -/
+  arrived : UInt64 := 0
+  /-- The firmware proper, found in what arrived: where, how long, and its signature. -/
+  image : Option (UInt64 × Nat × ByteArray) := none
+  running : Option Running := none
+  tried : Bool := false
+
+/-- What one connection is in the middle of. -/
+structure Upload where
+  head : ByteArray := .empty
+  kind : UInt8 := 0
+  want : Nat := 0
+  got : Nat := 0
+  held : ByteArray := .empty
+
+def fail {α : Type} (why : String) : IO α := throw (IO.userError why)
+
+/-- What an error says. Everything here fails with words of its own; the image has no room for the
+runtime's way of putting every other kind of error into words. -/
+def words (e : IO.Error) : String :=
+  match e with
+  | .userError said => said
+  | _ => "an error with no words"
+
+/-- The firmware proper has all arrived at `m.arrived`, `length` bytes: its image found, moved down to
+start on a page if it does not, and its signature taken. -/
+def settle (m : Machine) (length : Nat) : IO Machine := do
+  let (tableAt, count, namesIndex) ← IO.ofExcept (elfTable (← Hw.load m.arrived 64) length)
+  let table ← Hw.load (m.arrived + tableAt.toUInt64) (count * 64).toUSize
+  let (namesAt, namesSize) := elfSection table namesIndex
+  if namesSize > 65536 || namesAt + namesSize > length then fail "firmware: its names are not inside the file"
+  let names ← Hw.load (m.arrived + namesAt.toUInt64) namesSize.toUSize
+  let (imageAt, imageBytes) ← IO.ofExcept (elfFind table names length ".fwimage")
+  let (signatureAt, signatureBytes) ← IO.ofExcept (elfFind table names length signatureName)
+  if imageBytes == 0 || imageBytes % page != 0 then fail s!"firmware: an image of {imageBytes} bytes"
+  if signatureBytes == 0 || signatureBytes > 65536 then fail s!"firmware: a signature of {signatureBytes} bytes"
+  let signature ← Hw.load (m.arrived + signatureAt.toUInt64) signatureBytes.toUSize
+  -- Down to the page boundary below it, a megabyte at a time from the front, so that nothing is
+  -- written over before it has been read.
+  let down := imageAt % page
+  let to := m.arrived + (imageAt - down).toUInt64
+  if down != 0 then
+    let step := 1 <<< 20
+    for i in [0:(imageBytes + step - 1) / step] do
+      let n := min step (imageBytes - i * step)
+      Hw.store (to + (i * step).toUInt64) (← Hw.load (to + (down + i * step).toUInt64) n.toUSize)
+  return { m with image := some (to, imageBytes, signature) }
+
+/-- Starts the card, saying each step on the console, and what came of it for whoever asked. -/
+def begin (m : Machine) : IO (Machine × String) := do
+  if m.tried then return (m, "the card has been started once already; it needs a reset before another try\n")
+  let (some fmc, some loader, some (image, imageBytes, signature)) := (m.fmc, m.loader, m.image)
+    | return (m, "not all three firmware files have arrived\n")
+  let tell (line : String) : IO Unit := say s!"gpu-boot: {line}"
+  let m := { m with tried := true }
+  let before ← Efi.millis
+  try
+    let running ← start m.card { fmc, loader, image, imageBytes, signature } m.seat tell
+    let mut told := s!"the firmware is up; it calls the card: {running.name}\nthe card says it has {running.memory >>> 20} MiB\n"
+    for (first, last) in running.regions do
+      told := told ++ s!"usable memory from {hex first.toNat 12} to {hex last.toNat 12}: {(last - first + 1) >>> 20} MiB\n"
+    told := told ++ s!"started in {(← Efi.millis) - before} ms\n"
+    say s!"gpu-boot: {told}"
+    return ({ m with running := some running }, told)
+  catch e =>
+    tell s!"FAILED: {words e}"
+    return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
+
+/-- Takes what has arrived on a connection as far as it goes. -/
+partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
+  if u.head.size < 5 then
+    if bytes.isEmpty then return (m, some u, said)
+    let take := min (5 - u.head.size) bytes.size
+    let head := u.head ++ bytes.extract 0 take
+    let rest := bytes.extract take bytes.size
+    if head.size < 5 then return (m, some { u with head }, said)
+    let kind := head[0]!
+    let want := head[1]!.toNat <<< 24 ||| head[2]!.toNat <<< 16 ||| head[3]!.toNat <<< 8 ||| head[4]!.toNat
+    let u : Upload := { head, kind, want }
+    -- What may be sent, and how much of it.
+    if kind == 's'.toUInt8 && want == 0 then
+      let (m, told) ← begin m
+      return ← feed m {} rest (said ++ told)
+    if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
+    if kind == 'g'.toUInt8 && want ≥ 64 && want ≤ 128 <<< 20 && m.arrived == 0 then
+      let arrived ← Hw.allocSecond (want + page).toUSize
+      if arrived == 0 then return (m, none, said ++ "no shared memory for the firmware\n")
+      return ← feed { m with arrived } u rest said
+    return (m, none, said ++ "not something this takes\n")
+  else
+    let take := min (u.want - u.got) bytes.size
+    let rest := bytes.extract take bytes.size
+    let mut u := u
+    if u.kind == 'g'.toUInt8 then Hw.storeFrom (m.arrived + u.got.toUInt64) bytes 0 take.toUSize
+    else u := { u with held := u.held ++ bytes.extract 0 take }
+    u := { u with got := u.got + take }
+    if u.got < u.want then return (m, some u, said)
+    -- A whole file.
+    try
+      if u.kind == 'f'.toUInt8 then
+        let fmc ← IO.ofExcept (Fmc.parse u.held)
+        feed { m with fmc := some fmc } {} rest (said ++ s!"first-stage image: {fmc.image.size} bytes, checksums right\n")
+      else if u.kind == 'b'.toUInt8 then
+        let loader ← IO.ofExcept (Loader.parse u.held)
+        feed { m with loader := some loader } {} rest (said ++ s!"boot loader: {loader.image.size} bytes\n")
+      else
+        let m ← settle m u.want
+        let bytes := match m.image with | some (_, n, _) => n | none => 0
+        feed m {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}\n")
+    catch e => return (m, none, said ++ s!"refused: {words e}\n")
+
+def service : Service Machine Upload where
+  fresh := {}
+  receive m u bytes := do
+    let (m, u, said) ← feed m u bytes ""
+    if said != "" then say s!"gpu-boot: answered {said.length} letters"
+    return (m, u, said.toUTF8)
+
+def main : IO UInt32 := do
+  let count ← Hw.devices
+  let mut found : Option USize := none
+  for i in [0:count.toNat] do
+    let id ← Hw.config i.toUSize 0 4
+    let kind ← Hw.config i.toUSize 8 4
+    -- NVIDIA's, and a display or 3D controller.
+    if id &&& 0xffff == 0x10de && kind >>> 24 == 0x03 then found := some i.toUSize
+  let some index := found | do say "gpu-boot: no NVIDIA card (vendor 10de, class 03)"; return 1
+  if !(← Hw.claimSecond index (256 * 1024 * 1024)) then say "gpu-boot: the card could not be claimed"; return 1
+  let windows ← Hw.windowsSecond
+  let some registers := windows[0]? | do say "gpu-boot: no windows"; return 1
+  if registers.size < 0x1000000 then say "gpu-boot: the first window is too small to be the card's registers"; return 1
+  let card : Card := { registers := registers.base }
+  let chip ← card.read 0
+  say s!"gpu-boot: card claimed, chip {hex ((chip >>> 20) &&& 0x1ff).toNat 3}"
+  if (chip >>> 20) &&& 0x1ff != 0x180 then say "gpu-boot: not the chip this knows how to start"; return 1
+  let at_ ← Hw.whereSecond
+  let seat : Seat := {
+    registers := at_[0]!, memory := at_[1]!, instance_ := at_[2]!,
+    place := (at_[7]! <<< 8 ||| at_[8]! <<< 3 ||| at_[9]!).toUInt32,
+    identity := ← Hw.config index 0 4, board := ← Hw.config index 0x2c 4,
+    revision := (← Hw.config index 8 4) &&& 0xff }
+  say s!"gpu-boot: registers at {hex seat.registers.toNat 12}, memory at {hex seat.memory.toNat 12}, place {hex seat.place.toNat 4}"
+  Net.serve 5005 service { card, seat }

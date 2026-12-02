@@ -33,6 +33,16 @@ target secondHosted pkg : System.FilePath := do
   buildO (pkg.buildDir / "rt" / "second_hosted.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
 
+/-- Starts the card's firmware from files sent to it over TCP, and says what the firmware reports. -/
+lean_exe «gpu-boot» where
+  root := `GpuBoot
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted]
+
+/-- Reads the three firmware files as the image would, as an ordinary process, and says what it finds. -/
+lean_exe «firmware-check» where
+  root := `FirmwareCheck
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted]
+
 /-- Looks for an NVIDIA card passed through to the guest and says what it finds. Reads only. -/
 lean_exe «gpu-probe» where
   root := `GpuProbe
