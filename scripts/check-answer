@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Checks an answer that was asked for with proof (Uniml/Proof.lean).
+
+    scripts/check-answer CHALLENGE-HEX MAX-NEW QUESTION ANSWER-FILE
+        [--weights FILE] [--tokens FILE] [--image BOOTX64.EFI] [--firmware OVMF.fd]
+        [--quote-out FILE] [--verifier check-quote.mjs]
+
+ANSWER-FILE is what the machine said: among its lines one that begins "statement: " and one that
+begins "report: " or "quote: ", each followed by bytes in hex.
+
+What is checked, in order:
+
+  1. The 64 bytes the report or quote carries are SHA-256 of what was asked (the challenge, the
+     most new tokens as four bytes, the question) and SHA-256 of the statement. So the statement
+     was made for this question, after the challenge was chosen, by whatever made the report.
+  2. The statement is read back: the two hashes, the tokens in and out, the text. With --weights
+     and --tokens, the hashes are compared with those of the files named.
+  3. With a quote and --verifier (the unikernel's evm/demo/check-quote.mjs, run with node): the
+     quote's signatures up to Intel's root, and that the trust domain was not in debug mode.
+  4. The measurements are printed. With --firmware, MRTD is not worked out from it (that takes
+     Intel's layout of the firmware); what is printed is the file's SHA-256, to be kept beside the
+     MRTD seen. With --image, the application's hash as firmware measures it is printed, and
+     whether replaying this firmware's log from it gives the RTMR seen.
+
+What none of this says is in THREAT_MODEL.md: with the card in its ordinary mode the statement is
+the guest's word for what it sent the card and what came back. Exit status 0 only if every check
+that was asked for holds.
+"""
+import argparse
+import hashlib
+import struct
+import subprocess
+import sys
+
+TAG = b"UNIMLANS1"
+
+
+def field(lines, name):
+    for line in lines:
+        if line.startswith(name + ": "):
+            return bytes.fromhex(line[len(name) + 2:].strip())
+    return None
+
+
+def read_statement(s):
+    if s[:len(TAG)] != TAG:
+        sys.exit("check-answer: not a statement")
+    at = len(TAG)
+    weights, tokens = s[at:at + 32], s[at + 32:at + 64]
+    at += 64
+    lists = []
+    for _ in range(2):
+        n, = struct.unpack_from("<I", s, at)
+        lists.append(list(struct.unpack_from(f"<{n}I", s, at + 4)))
+        at += 4 + 4 * n
+    n, = struct.unpack_from("<I", s, at)
+    text = s[at + 4:at + 4 + n]
+    if at + 4 + n != len(s):
+        sys.exit("check-answer: the statement's lengths do not add up")
+    return weights, tokens, lists[0], lists[1], text
+
+
+def measurements(report, quote):
+    """REPORTDATA and the measurement registers, from a report (1,024 bytes) or a quote."""
+    names = ["MRTD", "MRCONFIGID", "MROWNER", "MROWNERCONFIG", "RTMR0", "RTMR1", "RTMR2", "RTMR3"]
+    if quote is not None:
+        # A version 4 quote: 48 bytes of header, then the body. MRTD is 136 bytes into the body.
+        body = quote[48:48 + 584]
+        registers = {n: body[136 + 48 * i:184 + 48 * i] for i, n in enumerate(names)}
+        return body[520:584], registers
+    # A report: the data at 128, the trust domain's own part at 512, MRTD 16 bytes into that.
+    registers = {n: report[528 + 48 * i:576 + 48 * i] for i, n in enumerate(names)}
+    return report[128:192], registers
+
+
+def authenticode_sha384(pe):
+    """The hash Authenticode defines for an unsigned PE32+ file, as firmware measures an application."""
+    at = struct.unpack_from("<I", pe, 0x3c)[0]
+    if pe[at:at + 4] != b"PE\0\0":
+        sys.exit("check-answer: the image is not a PE file")
+    sections, optional_size = struct.unpack_from("<H", pe, at + 6)[0], struct.unpack_from("<H", pe, at + 20)[0]
+    optional = at + 24
+    if struct.unpack_from("<H", pe, optional)[0] != 0x20b:
+        sys.exit("check-answer: the image is not PE32+")
+    checksum, certificates = optional + 64, optional + 112 + 8 * 4
+    headers_size = struct.unpack_from("<I", pe, optional + 60)[0]
+    h = hashlib.sha384()
+    h.update(pe[:checksum]); h.update(pe[checksum + 4:certificates]); h.update(pe[certificates + 8:headers_size])
+    table, done = optional + optional_size, headers_size
+    found = []
+    for i in range(sections):
+        size, where = struct.unpack_from("<II", pe, table + 40 * i + 16)
+        if size:
+            found.append((where, size))
+    for where, size in sorted(found):
+        h.update(pe[where:where + size]); done += size
+    h.update(pe[done:])
+    return h.digest()
+
+
+def extend(register, digest):
+    return hashlib.sha384(register + digest).digest()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("challenge"); p.add_argument("new", type=int); p.add_argument("question"); p.add_argument("answer")
+    p.add_argument("--weights"); p.add_argument("--tokens"); p.add_argument("--image"); p.add_argument("--firmware")
+    p.add_argument("--quote-out"); p.add_argument("--verifier")
+    a = p.parse_args()
+    good = True
+
+    def say(ok, what):
+        nonlocal good
+        good = good and ok
+        print(f"  {'holds' if ok else 'FAILS'}  {what}")
+
+    with open(a.answer, errors="replace") as f:
+        lines = f.read().splitlines()
+    statement, report, quote = field(lines, "statement"), field(lines, "report"), field(lines, "quote")
+    if statement is None or (report is None and quote is None):
+        sys.exit("check-answer: no statement, or neither report nor quote, in the answer")
+    asked = bytes.fromhex(a.challenge) + struct.pack("<I", a.new) + a.question.encode()
+    if len(bytes.fromhex(a.challenge)) != 32:
+        sys.exit("check-answer: the challenge is 32 bytes")
+    want = hashlib.sha256(asked).digest() + hashlib.sha256(statement).digest()
+    for name, r, q in (("report", report, None), ("quote", None, quote)):
+        if r is None and q is None:
+            continue
+        data, registers = measurements(r, q)
+        say(data == want, f"the {name} carries the hashes of this question and this statement")
+    data, registers = measurements(report, quote)
+
+    weights, tokens, went, came, text = read_statement(statement)
+    print(f"  the statement: {len(went)} tokens in, {len(came)} out")
+    print(f"  weights  {weights.hex()}")
+    print(f"  tokens   {tokens.hex()}")
+    for label, path, value in (("weights", a.weights, weights), ("tokenizer", a.tokens, tokens)):
+        if path:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            say(h.digest() == value, f"the {label} hash is that of {path}")
+    print("  the answer: " + text.decode("utf-8", "replace").replace("\n", "\n              "))
+
+    if quote is not None and a.quote_out:
+        with open(a.quote_out, "wb") as f:
+            f.write(quote)
+    if a.verifier:
+        if quote is None or not a.quote_out:
+            say(False, "a quote to verify (the answer has none, or no --quote-out to keep it in)")
+        else:
+            ran = subprocess.run(["node", a.verifier, a.quote_out, want.hex()], capture_output=True, text=True)
+            for line in ran.stdout.splitlines():
+                if "holds" in line or "FAILS" in line or "stand" in line:
+                    print("    " + line.strip())
+            say(ran.returncode == 0, "the quote verifies up to Intel's root, for a trust domain not in debug mode")
+    elif quote is not None:
+        print("  the quote's signatures were NOT checked here (no --verifier)")
+    else:
+        print("  there is no quote: a report can be checked only on the machine that made it, and was not")
+
+    for name in ("MRTD", "RTMR0", "RTMR1", "RTMR2", "RTMR3"):
+        print(f"  {name}  {registers[name].hex()}")
+    if a.firmware:
+        with open(a.firmware, "rb") as f:
+            print(f"  the firmware file's SHA-256: {hashlib.sha256(f.read()).hexdigest()} (MRTD is not worked out from it)")
+    if a.image:
+        with open(a.image, "rb") as f:
+            app = authenticode_sha384(f.read())
+        print(f"  the application as firmware measures it: {app.hex()}")
+        # What this firmware (TDVF, started by QEMU from a disk with no partition table) was seen to
+        # put into RTMR1: the words below, a separator, then the application.
+        register = bytes(48)
+        for digest in (hashlib.sha384(b"Calling EFI Application from Boot Option").digest(),
+                       hashlib.sha384(bytes(4)).digest(), app):
+            register = extend(register, digest)
+        say(register == registers["RTMR1"], "RTMR1 is what starting this application gives")
+    print("every check asked for holds" if good else "NOT every check holds")
+    sys.exit(0 if good else 1)
+
+
+if __name__ == "__main__":
+    main()

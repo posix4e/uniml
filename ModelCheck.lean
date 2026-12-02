@@ -1,9 +1,11 @@
 import Uniml.Sha256Stream
 import Uniml.Text.Tokens
+import Uniml.Proof
 
 /-! Checks, as an ordinary process, of the parts of running a model that need no card: SHA-256
 against the standard's examples, the hash of bytes that arrive in pieces against the hash of the
-same bytes whole, and, when given a packed tokenizer and reference cases (both made by
+same bytes whole, the statement of an answer and what a report of it carries against the bytes
+`scripts/check-answer` reads (worked out apart from this, in Python), and, when given a packed tokenizer and reference cases (both made by
 `scripts/pack-tokenizer`), the tokenizer against the ids a reference tokenizer gave.
 
     lake exe model-check [tokens.bin reference.txt] -/
@@ -84,8 +86,21 @@ def tokens (packed reference : String) : IO Nat := do
     IO.println s!"model-check: the tokenizer gives the reference's ids for {cases - refused} texts and refuses {refused} that are not composed"
   return failed
 
+/-- One statement and the 64 bytes for it, as Python's `struct` and `hashlib` gave them. -/
+def proof : IO Nat := do
+  let weights := ByteArray.mk ((Array.range 32).map (·.toUInt8))
+  let tokens := ByteArray.mk ((Array.range 32).map fun i => (i + 32).toUInt8)
+  let statement := Proof.statement weights tokens #[1, 2, 151644] #[7, 9] "hi".toUTF8
+  let asked := ByteArray.mk (Array.replicate 32 0) ++ ByteArray.mk #[5, 0, 0, 0] ++ "why".toUTF8
+  let right := hexOf statement == "554e494d4c414e5331000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0300000001000000020000005c500200020000000700000009000000020000006869"
+    && hexOf (Proof.reportData asked statement) == "2642c05b051bb3ce1a5aadfab2e55a164cb2f326e96e8457092c708a80c500c8aaa280ebe02102cb17148b97d1a83aef9290ba4b4494714124d5d44c22b765c8"
+  IO.println (if right then "model-check: an answer's statement and report data are the bytes the checker reads"
+    else "FAILED: an answer's statement or report data")
+  return (if right then 0 else 1)
+
 def main (args : List String) : IO UInt32 := do
   let mut failed ← hashes
+  failed := failed + (← proof)
   match args with
   | [packed, reference] => failed := failed + (← tokens packed reference)
   | [] => IO.println "model-check: no packed tokenizer given, so the tokenizer was not checked"

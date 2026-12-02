@@ -4,7 +4,9 @@ import Uniml.Gpu.Programs
 import Uniml.Sha256Stream
 import Uniml.Model.Qwen
 import Uniml.Text.Tokens
+import Uniml.Proof
 import Kernel.Net.Serve
+import Kernel.Quote
 import Platform
 
 /-! Starts the firmware of an NVIDIA H100 passed through to the guest, from a trust domain, and says
@@ -72,6 +74,11 @@ structure Machine where
   /-- The tokenizer's vocabulary, as it was sent, and its hash. -/
   tokens : Option (Uniml.Text.Tokens × ByteArray) := none
   model : Option Qwen := none
+  /-- Where requests for quotes are put for the host to see (`Kernel/Quote.lean`): nowhere until the
+  first is made. Once the host has taken a request and not finished it, that memory is the host's to
+  write whenever it likes, and no more are asked. -/
+  quoteAt : UInt64 := 0
+  quoteLost : Bool := false
 
 /-- What one connection is in the middle of. -/
 structure Upload where
@@ -440,10 +447,11 @@ def askIds (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let ids := " ".intercalate (out.toList.map fun id => toString id.toNat)
   return (m, s!"ids: {ids}\n{pace prompt.size out.size first rest}\n")
 
-/-- A request with a question in it: how many new tokens at most (a 32-bit number), then text. The
-text goes in as a user's turn in the model's chat form, with thinking off, and can not itself hold
-the form's control words. Answered with the model's text. -/
-def askText (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+/-- A question answered: how many new tokens at most (a 32-bit number), then text. The text goes in
+as a user's turn in the model's chat form, with thinking off, and can not itself hold the form's
+control words. Gives the tokens that went in, those that came out, the text they spell, and a line
+about the pace. -/
+def answerText (m : Machine) (body : ByteArray) : IO (Machine × Array UInt32 × Array UInt32 × ByteArray × String) := do
   if body.size < 5 then fail "a question with nothing in it"
   let some (tokens, hash) := m.tokens | fail "no tokenizer has been sent"
   if hexOf hash != Qwen.tokensHash then fail "the tokenizer that was sent is not the one this image knows"
@@ -456,9 +464,46 @@ def askText (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   prompt ← plain "\n\n" (prompt.push 151667)
   prompt ← plain "\n\n" (prompt.push 151668)
   let (m, out, first, rest) ← generate m prompt count false
-  let answer := tokens.text out
-  let shown := (List.range answer.size).foldl (fun t i => t.push (Char.ofNat (answer[i]!).toNat)) ""
-  return (m, s!"{shown}\n--\n{pace prompt.size out.size first rest}\n")
+  return (m, prompt, out, tokens.text out, pace prompt.size out.size first rest)
+
+/-- Bytes shown as text, each byte a character: what a terminal that reads UTF-8 turns back into the
+text they spell. -/
+def spelled (bytes : ByteArray) : String :=
+  (List.range bytes.size).foldl (fun t i => t.push (Char.ofNat (bytes[i]!).toNat)) ""
+
+/-- A request with a question in it (`answerText`), answered with the model's text. -/
+def askText (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  let (m, _, _, answer, pace) ← answerText m body
+  return (m, s!"{spelled answer}\n--\n{pace}\n")
+
+/-- A question asked for proof: 32 bytes the asker chose, then a question as `answerText` reads it.
+Answered with the text, the statement of what was done, and in a trust domain the processor's
+report of both (`Uniml/Proof.lean`). -/
+def askProved (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  if body.size < Uniml.Proof.challengeSize + 5 then fail "a question for proof with no challenge or no question"
+  let (m, went, came, answer, pace) ← answerText m (body.extract Uniml.Proof.challengeSize body.size)
+  let some (_, weights) := m.weights | fail "no weights"
+  let some (_, tokens) := m.tokens | fail "no tokenizer"
+  let statement := Uniml.Proof.statement weights tokens went came answer
+  let report ← Efi.report (Uniml.Proof.reportData body statement)
+  let told := s!"{spelled answer}\n--\n{pace}\nstatement: {hexOf statement}\n"
+  if report.size != 1024 then
+    return (m, told ++ "no report: this is not a trust domain, and nothing ties this answer to a machine\n")
+  let told := told ++ s!"report: {hexOf report}\n"
+  -- A report can be checked only on this machine. The host is asked to have it made into a quote,
+  -- which can be checked anywhere; a host with no service for that says so, and the report stands
+  -- for whoever can have it quoted themselves.
+  if m.quoteLost then return (m, told ++ "no quote: an earlier request was never finished by the host\n")
+  let at_ ← if m.quoteAt != 0 then pure m.quoteAt else Hw.alloc Kernel.Quote.room
+  let m := { m with quoteAt := at_ }
+  let clock : BaseIO UInt64 := do
+    match ← Efi.millis.toBaseIO with
+    | .ok t => pure t
+    | .error _ => pure 0
+  match ← Kernel.Quote.ask at_ report clock with
+  | .quote bytes => return (m, told ++ s!"quote: {hexOf bytes}\n")
+  | .refused why => return (m, told ++ s!"no quote: {why}\n")
+  | .lost => return ({ m with quoteLost := true }, told ++ "no quote: the host took the request and did not finish it\n")
 
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
@@ -485,7 +530,8 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       catch e => return (m, none, said ++ s!"FAILED: {words e}\n")
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
     if kind == 't'.toUInt8 && want > 0 && want ≤ 16 <<< 20 then return ← feed m u rest said
-    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then return ← feed m u rest said
+    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
+      return ← feed m u rest said
     if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
       try
         let m ← weightsBegin m want
@@ -533,6 +579,9 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
         feed after {} rest (said ++ told)
       else if u.kind == 'p'.toUInt8 then
         let (after, told) ← askText m u.held
+        feed after {} rest (said ++ told)
+      else if u.kind == 'a'.toUInt8 then
+        let (after, told) ← askProved m u.held
         feed after {} rest (said ++ told)
       else
         let settled ← settle m u.want

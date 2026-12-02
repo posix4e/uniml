@@ -61,6 +61,18 @@ and what it did:
     a compiled program that doubles each number and adds one: all 4096 right, 14 instructions, 30 microseconds from launch to done
     a compiled program that adds each number and the seven after it, going round at the end: all 4096 right, 139 instructions, 30 microseconds from launch to done
 
+With weights and a tokenizer sent too, a question can be asked for proof. Start the guest with
+`SILO_TDX_QGS` naming the host's quoting service, and:
+
+    UNIML_WEIGHTS=qwen3-0.6b.bf16 UNIML_TOKENS=tokens.bin UNIML_CHALLENGE=$(head -c 32 /dev/urandom | xxd -p -c 64) \
+      UNIML_PROVE="Why is the sky blue?" scripts/send-firmware /lib/firmware/nvidia > answer.txt
+    scripts/check-answer CHALLENGE 200 "Why is the sky blue?" answer.txt --image BOOTX64.EFI \
+      --quote-out answer.quote --verifier .lake/packages/silo-os/evm/demo/check-quote.mjs
+
+The answer carries a quote over the question and a statement of what was done; the second command
+checks it (`Uniml/Proof.lean` says what it does and does not prove). `trial/qwen/flatten.py` makes the
+weights file and `scripts/pack-tokenizer` the tokenizer file.
+
 `gpu-probe`, built and run the same way, only reads the card: every PCI device the guest sees, the
 card's three address ranges and two identity registers, and whether memory shared with the card holds
 what is written to it. `lake exe firmware-check fmc.bin bootloader.bin gsp.bin` reads the firmware

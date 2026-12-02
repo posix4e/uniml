@@ -36,10 +36,22 @@ domain holds here, with these additions.
 - **Weights are not in the image. Their hash is.** Whoever can reach the port can send weights,
   once. The guest does not trust the sender: it hashes the bytes as they arrive, and the model runs
   only if the hash is the one in `Uniml/Model/Qwen.lean`, and the tokenizer's file likewise. So the
-  image's measurement says which weights and which vocabulary can run. No quote is made yet, and the
-  connection is not sealed: until both, a reader of an answer has only the guest's word that it came
-  from this image. The check that reads them back from card memory shows the way
+  image's measurement says which weights and which vocabulary can run. The check that reads them back from card memory shows the way
   there loses nothing. It does not show the card keeps them: card memory is the card's.
+- **An answer can be asked for with proof, and the proof is of the guest, not of the card.** A
+  question sent with a challenge is answered with a statement (both hashes, the tokens in and out,
+  the text) and the processor's report over the question and the statement, which the guest asks the
+  host to have made into a quote (`Uniml/Proof.lean`, `Kernel/Quote.lean` in silo-os). A quote that
+  checks out says a trust domain with those measurements made that statement for that question
+  after the challenge was chosen. It does not say the card did the arithmetic its programs
+  describe: in ordinary mode the host can change card memory under the guest, weights and
+  programs and results alike, and the statement would read the same. It does not say the question
+  or answer were private: neither is sealed, and both cross the host. The quote is the host's to
+  make or withhold; a host that withholds it leaves the report, which only this machine can check.
+  Reports are made only of answers the guest gave, so asking for one lends out nothing but the
+  host's own quoting service. `scripts/check-answer` is Python and not in the image; it trusts the
+  quote verifier it is pointed at, and it works RTMR1 out from the image file but takes MRTD and
+  RTMR0 as it finds them.
 - **The tokenizer's vocabulary is a file, like the weights.** Text is cut by Lean in the image, with
   Unicode tables that `scripts/unicode-classes` wrote. Which bytes join into which id comes from a
   file made by `scripts/pack-tokenizer`, to be hashed on arrival as the weights are. A wrong file

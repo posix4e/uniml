@@ -45,8 +45,13 @@ trap 'exit 143' TERM
 mkdir -p "$esp/EFI/BOOT"
 cp "$out/BOOTX64.EFI" "$esp/EFI/BOOT/BOOTX64.EFI"
 devices=disable-legacy=on,iommu_platform=on
+# SILO_TDX_QGS: the socket of a quoting service on this machine (Intel's QGS), which QEMU then goes to
+# when the guest itself asks the host for a quote. Without it such a request is refused.
+domain='tdx-guest,id=tdx0'
+[[ -n "${SILO_TDX_QGS:-}" ]] &&
+  domain='{"qom-type":"tdx-guest","id":"tdx0","quote-generation-socket":{"type":"unix","path":"'"$SILO_TDX_QGS"'"}}'
 "$qemu" -machine q35,kernel-irqchip=split,confidential-guest-support=tdx0 -accel kvm -cpu host \
-  -object tdx-guest,id=tdx0 -bios "$tdvf" \
+  -object "$domain" -bios "$tdvf" \
   -fw_cfg "name=opt/ovmf/X-PciMmio64Mb,string=$window" \
   -nodefaults -m "$memory" -smp 1 -display none -monitor none -serial stdio -no-reboot \
   -drive "if=none,id=esp,format=raw,readonly=on,file=fat:$esp" \

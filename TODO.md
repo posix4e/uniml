@@ -84,6 +84,23 @@ All on 2026-12-02.
   group take differently needs the job description to say how many branch registers it uses, and
   ours said none. And the engine has to be told to forget what it has read before each job that
   reads what another wrote; Mesa does that at every barrier.
+- **An answer comes with a quote, and the quote checks out.** 2026-12-02, in a trust domain on
+  this box, card in ordinary mode. A question sent with 32 random bytes in front (`UNIML_PROVE`,
+  `UNIML_CHALLENGE` to `scripts/send-firmware`) came back with the text, a statement (the weights'
+  hash, the tokenizer's hash, the 23 tokens in, the 45 out, the text) and a quote the guest itself
+  asked the host for. `scripts/check-answer` on what came back: the quote carries SHA-256 of the
+  question with its challenge and SHA-256 of the statement; the two hashes in the statement are
+  those of the files on disk; the quote verifies up to Intel's root for a trust domain not in debug
+  mode (the unikernel's `evm/demo/check-quote.mjs`, all seven steps); and RTMR1 in the quote is what
+  replaying the firmware's three measurements gives from the image file on disk. Against the same
+  answer with the question, the challenge, the limit or one byte of the text changed, the checker
+  fails each time, and it fails when the weights file named is another. `Uniml/Proof.lean` has the
+  layout; `lake exe model-check` holds the Lean to bytes worked out apart in Python.
+  What this does not show: MRTD and RTMR0 are printed and not worked out from the firmware file, so
+  which firmware started the image is still taken on our word for this box. Nobody asked Intel
+  whether the processor's certificate is revoked or its firmware out of date. And the statement is
+  the guest's word for what it sent the card and what came back: the card in this mode vouches for
+  nothing. Two runs, two questions, each on a start of its own.
 - **Qwen's tokenizer in Lean gives the reference's ids.** 2026-12-02, as an ordinary process
   (`lake exe model-check tokens.bin reference.txt`), not yet in the guest. `Uniml/Text/` cuts text as
   the model's `tokenizer.json` says (its pattern written out by hand; there is no regular expression
@@ -288,7 +305,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - Each stage's numbers from the unikernel against PyTorch's. Only the ids were compared. Stage by
   stage was done on Linux with the same encodings (`trial/qwen/README.md`).
 - A bf16 run of our own, to see whether it follows the bf16 reference past the 66th id.
-- The answer or the weights' hash in a quote, or any of it over a sealed connection.
+- A question or an answer over a sealed connection: both cross the network in the clear.
+- Two answers with proof on one start; a host with no quoting service, or one
+  that takes the request and never finishes; MRTD and RTMR0 worked out from the firmware.
 - The tokenizer on texts chosen to break it. The 76 were written by hand. Unicode
   here is 16.0; the reference's regular expression library may be on another version, and a letter
   new in one of them would be cut differently.
@@ -306,8 +325,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. Qwen from Lean in ordinary mode, made honest and quick: the weights' and tokenizer's hashes and
-   the answer in a quote, over the sealed path the unikernel has; then speed (one job for several
+2. Qwen from Lean in ordinary mode, made honest and quick. The answer in a quote is done (above);
+   left of honest: the question and answer sealed to a key the quote vouches for, as the unikernel
+   does for transactions, and MRTD worked out from the firmware. Then speed (one job for several
    steps where the 3 microseconds a job costs is most of it, the two serial scans that pick the
    token, wider loads), a model worth using, and a long context. Test: the reference ids still, and
    tokens a second against llama.cpp's 311 over Mesa and 633 with CUDA.
