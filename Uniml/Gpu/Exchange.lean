@@ -286,6 +286,6 @@ def establish (link : Spdm.Link) (random : Nat â†’ IO ByteArray) (say : String â
            responseKey := dataResponseKey, responseSalt := dataResponseSalt }
 
 /-- One of NVIDIA's keys: 32 bytes out of the exported secret, for a purpose named in plain letters. -/
-def named (keys : Keys) (label : String) : ByteArray := Tls.Hkdf.expand keys.exported label.toUTF8 32
+def Keys.named (keys : Keys) (label : String) : ByteArray := Tls.Hkdf.expand keys.exported label.toUTF8 32
 
 end Uniml.Gpu.Exchange

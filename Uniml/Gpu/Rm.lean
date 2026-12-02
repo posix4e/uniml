@@ -43,17 +43,23 @@ def call (function : UInt32) (body : ByteArray) (ms : Nat := 4000) : Job Message
   let w ← get
   let queues ← w.queues.push w.card function body
   set { w with queues }
-  await queues function ms w.say
+  let (answer, queues) ← await queues function ms w.say
+  set { w with queues }
+  return answer
 
 /-- Says whatever the firmware has sent unasked: its notes, and its word of anything gone wrong on
 the card. -/
 def heard : Job Nat := do
   let w ← get
   let mut count := 0
+  let mut queues := w.queues
   for _ in [0:64] do
-    match ← w.queues.pull with
+    let (message, after) ← queues.pull
+    queues := after
+    match message with
     | some m => w.say (notice m); count := count + 1
     | none => break
+  set { w with queues }
   return count
 
 /-- Makes an object. The answer is the parameters as the firmware filled them in. -/

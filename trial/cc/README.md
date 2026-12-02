@@ -1262,6 +1262,21 @@ for byte, the 20-byte opaque block of 3.5, and the 12-byte GET_CAPABILITIES requ
 
 ## 8. What we still do not know
 
+The table below is as it was written, from the source alone, before anything was tried. What a
+real H100 has since shown, from the unikernel in a trust domain on 2026-12-02 (`TODO.md` has the
+runs):
+
+| # | What the card showed |
+| --- | --- |
+| 5 | The two images taken from the generated C files start under our code with the three new boot parameter fields. The card posts `0x59D3B007` 373 ms after the first-stage image is accepted. Nothing more was needed for the bytes past `0x28d00`. |
+| 6 | Mutual authentication is asked for in form 2, slot 0. The card then asks GET_DIGESTS and one GET_CERTIFICATE (offset 0, length `0x1000`) of us. |
+| 7 | Big endian, X then Y: the card's 96 bytes are a point on the curve read that way, and the secret worked out that way gives the card's check value. |
+| 8 | 16 bytes: `46 54 4D 44 01 01 00 00 00 00 04 00 01 00 00 11`. It picks secured message version 1.1. |
+| 9 | The chain is 1,544 bytes in one answer: 52 of header and hash, a certificate of 595 bytes and one of 897. The first is not 686 bytes long, so if 3.4 reads the driver right, its check does not reach the second. Ours checks both. |
+| 10 | Zero in the 12 unused bytes is accepted. Requests 72 and 73 enciphered with counts 1 and 2 are taken, and the firmware's own messages open with counts from 1. |
+| 14 | Not tried on purpose, but no heartbeat was sent and the firmware answered requests two seconds after the exchange. |
+
+
 Ranked by how likely each is to stop a port. Each has the cheapest experiment we can think of on a
 real card.
 

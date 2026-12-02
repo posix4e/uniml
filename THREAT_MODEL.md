@@ -76,6 +76,12 @@ domain holds here, with these additions.
   code must never be given a secret key.
   The secret number of our half of the exchange is 48 bytes of the processor's randomness
   (`Platform.random`), taken as they come.
+- **Messages to the firmware are hidden in confidential mode, and that is all that is.** After
+  the exchange every queue message, either way, is under AES-256 in Galois/Counter Mode with keys
+  only the guest and the card have. The host still sees how many slots a message takes, the
+  queue's own numbering, and when messages go. It can drop or repeat one; the count each side
+  keeps then fails the next tag, and our side stops. It is not private inference yet: nothing of
+  a model or a question has been sent to the card in this mode.
 - **Cryptography for the card's key exchange is written here.** It is in the `gpu-boot` image now.
   `Uniml/Crypto/`: AES-256 in Galois/Counter Mode, HMAC and HKDF over SHA-384, and the exchange on
   P-384. They are here because the card's firmware speaks nothing else and nobody else's library may

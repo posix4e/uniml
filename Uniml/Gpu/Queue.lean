@@ -1,4 +1,5 @@
 import Uniml.Gpu.Fsp
+import Uniml.Crypto.Gcm
 
 /-! # Messages to and from the card's firmware
 
@@ -12,13 +13,30 @@ After nouveau's `gsp/rm/r535/rpc.c`. A request longer than sixteen slots would h
 pieces; nothing here is, and one is refused.
 
 What the firmware writes is read with every length checked: in the card's ordinary mode this memory
-is the host's to write as well. -/
+is the host's to write as well.
+
+In the card's confidential mode all of a message after the 48-byte queue header is hidden, out to
+the end of its last slot, under keys agreed with the card (`Exchange.lean`), one key for each
+direction. The tag is in the first 16 bytes of the queue header and the 16 after them are vouched
+for with it. Nothing says which message a hidden one is but its place in the count each side keeps,
+so one that is lost or comes twice fails its tag, and that is the end of the conversation.
+`trial/cc/README.md`, section 5. -/
 
 namespace Uniml.Gpu
 
 open Kernel
 
 def page : Nat := 4096
+
+/-- The keys messages are hidden under in confidential mode, and how many have gone each way. -/
+structure Cipher where
+  out : ByteArray
+  back : ByteArray
+  sent : UInt64 := 0
+  received : UInt64 := 0
+
+/-- The nonce of the `count`th message in a direction, the first being 1. -/
+def Cipher.nonce (count : UInt64) : ByteArray := push64 ByteArray.empty count ++ zeros 4
 
 /-- The two queues, and the numbering of what is sent. -/
 structure Queues where
@@ -29,6 +47,8 @@ structure Queues where
   slots : Nat := 63
   sent : UInt32 := 0
   asked : UInt32 := 0
+  /-- Set in confidential mode, once there are keys. -/
+  cipher : Option Cipher := none
 
 /-- A message the firmware sent. -/
 structure Message where
@@ -77,6 +97,13 @@ def push (q : Queues) (c : Card) (function : UInt32) (body : ByteArray) (numbere
   m := set32 m 64 0xffffffff
   m := set32 m 68 0xffffffff
   m := set32 m 72 (if numbered then q.asked else 0)
+  let mut cipher := q.cipher
+  if let some k := q.cipher then
+    -- Its number again where the tag will cover it, then everything past the queue header hidden.
+    m := set32 m 16 q.sent
+    let (hidden, tag) := Crypto.Gcm.encrypt k.out (Cipher.nonce (k.sent + 1)) (m.extract 16 32) (m.extract 48 length)
+    m := tag ++ m.extract 16 48 ++ hidden
+    cipher := some { k with sent := k.sent + 1 }
   let mut sum : UInt64 := 0
   for i in [0:length / 8] do
     sum := sum ^^^ get64 m (i * 8)
@@ -94,25 +121,42 @@ def push (q : Queues) (c : Card) (function : UInt32) (body : ByteArray) (numbere
   Hw.store32 (q.send + 16) ((written + need) % q.slots).toUInt32
   -- And a register written to say there is something to read.
   c.write 0x00110c00 0
-  return { q with sent := q.sent + 1, asked := if numbered then q.asked + 1 else q.asked }
+  return { q with sent := q.sent + 1, asked := if numbered then q.asked + 1 else q.asked, cipher }
 
-/-- The next message from the firmware, if a whole one is there. -/
-def pull (q : Queues) : IO (Option Message) := do
+/-- The next message from the firmware, if a whole one is there, and the queues after it. -/
+def pull (q : Queues) : IO (Option Message × Queues) := do
   let read := (← Hw.load32 (q.send + 32)).toNat
   let written := (← Hw.load32 (q.receive + 16)).toNat
   if read ≥ q.slots || written ≥ q.slots then throw (IO.userError s!"firmware: its queue says place {read} and {written} of {q.slots}")
-  if read == written then return none
+  if read == written then return (none, q)
   let slot (i : Nat) : UInt64 := q.receive + (page * (1 + (read + i) % q.slots)).toUInt64
   let first ← Hw.load (slot 0) page.toUSize
-  let length := (get32 first 56).toNat
-  if length < 32 || 48 + length > 16 * page then throw (IO.userError s!"firmware: a message that says it is {length} bytes")
-  let need := roundUp (48 + length) page / page
-  if (written + q.slots - read) % q.slots < need then return none
-  let mut m := first
-  for i in [1:need] do
-    m := m ++ (← Hw.load (slot i) page.toUSize)
-  Hw.store32 (q.send + 32) ((read + need) % q.slots).toUInt32
-  return some { function := get32 m 60, result := get32 m 64, body := m.extract 80 (48 + length) }
+  match q.cipher with
+  | none =>
+    let length := (get32 first 56).toNat
+    if length < 32 || 48 + length > 16 * page then throw (IO.userError s!"firmware: a message that says it is {length} bytes")
+    let need := roundUp (48 + length) page / page
+    if (written + q.slots - read) % q.slots < need then return (none, q)
+    let mut m := first
+    for i in [1:need] do
+      m := m ++ (← Hw.load (slot i) page.toUSize)
+    Hw.store32 (q.send + 32) ((read + need) % q.slots).toUInt32
+    return (some { function := get32 m 60, result := get32 m 64, body := m.extract 80 (48 + length) }, q)
+  | some k =>
+    -- How many slots is in the clear; how long the message is, is not.
+    let need := (get32 first 40).toNat
+    if need < 1 || need > 16 then throw (IO.userError s!"firmware: a message that says it takes {need} slots")
+    if (written + q.slots - read) % q.slots < need then return (none, q)
+    let mut m := first
+    for i in [1:need] do
+      m := m ++ (← Hw.load (slot i) page.toUSize)
+    let some plain := Crypto.Gcm.decrypt? k.back (Cipher.nonce (k.received + 1)) (m.extract 16 32) (m.extract 48 m.size) (m.extract 0 16)
+      | throw (IO.userError s!"firmware: message {k.received + 1} from it does not open under the agreed key")
+    let length := (get32 plain 8).toNat
+    if length < 32 || 48 + length > need * page then throw (IO.userError s!"firmware: a message that says it is {length} bytes in {need} slots")
+    Hw.store32 (q.send + 32) ((read + need) % q.slots).toUInt32
+    return (some { function := get32 plain 12, result := get32 plain 16, body := plain.extract 32 length },
+            { q with cipher := some { k with received := k.received + 1 } })
 
 end Queues
 

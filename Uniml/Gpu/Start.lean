@@ -161,15 +161,18 @@ def notice (m : Message) : String :=
   s!"firmware sent {what} (kind {hex m.function.toNat 4}, {m.body.size} bytes): {shown m.body}"
 
 /-- Waits up to `ms` milliseconds for a message of kind `function`, passing over others and saying
-so with `say`. -/
-def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit) : IO Message := do
+so with `say`. The message, and the queues after it. -/
+def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit) : IO (Message × Queues) := do
   let end_ := (← Efi.millis).toNat + ms
+  let mut q := q
   for _ in [0:ms * 1000000] do
-    match ← q.pull with
+    let (message, after) ← q.pull
+    q := after
+    match message with
     | some m =>
       if m.function == function then
         if m.result != 0 then throw (IO.userError s!"firmware: request {function} failed with {hex m.result.toNat}")
-        return m
+        return (m, q)
       say (notice m)
     | none =>
       if (← Efi.millis).toNat > end_ then break
@@ -279,7 +282,15 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     let started := (← Efi.millis).toNat
     let keys ← Exchange.establish link (fun n => Platform.random n.toUSize) say
     say s!"keys agreed with the card in {(← Efi.millis).toNat - started} ms (session {hex keys.session.toNat})"
-    throw (IO.userError "confidential mode: keys are agreed with the card; the enciphered requests that follow are not written")
+    -- From here every message to the firmware and from it is hidden under keys made from what
+    -- was agreed. The first two requests go now, and the card is told the keys are in use.
+    q := { q with cipher := some { out := keys.named "cpu_gsp_locked_rpc", back := keys.named "gsp_cpu_locked_rpc" } }
+    q ← q.push c 72 (systemInfo seat) (numbered := false)
+    q ← q.push c 73 settings (numbered := false)
+    c.write Spdm.mailbox Spdm.keysReady
+    if !(← waitFor 4000 do return (← c.read Spdm.mailbox) == 0) then
+      throw (IO.userError s!"confidential mode: the card did not take the word that keys are ready (mailbox {hex (← c.read Spdm.mailbox).toNat})")
+    say "the first two requests are in the queue, hidden, and the card has been told the keys are ready"
   -- The first-stage image runs with the card's main processor shut off from this side. It says it is
   -- done by letting go; until then one of its registers holds where its arguments are, and afterwards
   -- nothing, or an error.
@@ -299,11 +310,13 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   let state ← c.read 0x00111388
   if state &&& 0x80 == 0 then throw (IO.userError s!"the card's main processor is not running (state {hex state.toNat})")
   say "the card's main processor is running the firmware"
-  let _ ← await q 0x1001 10000 say
+  let (_, up) ← await q 0x1001 10000 say
+  q := up
   say "the firmware says it is up"
   -- What it has: asked with an empty form it fills in.
   q ← q.push c 65 (zeros 1656)
-  let info ← await q 65 5000 say
+  let (info, told) ← await q 65 5000 say
+  q := told
   if info.body.size < 1656 then throw (IO.userError s!"firmware: it described itself in {info.body.size} bytes")
   let mut usable := #[]
   let count := min (get32 info.body 344).toNat 16
