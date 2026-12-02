@@ -4,6 +4,11 @@ The rules are silo-os's (`CONTRIBUTING.md` in the cluck repository). The ones th
 
 - **All logic is Lean.** C exists only underneath it (`boot/`, `rt/`) and never interprets bytes that
   came from outside the guest. The card's answers are bytes from outside the guest.
+- **One exception: programs that run on the card.** They are compiled by Mesa's compiler on a build
+  machine and kept in the image as numbers (`Uniml/Gpu/Programs.lean`), with the source of each
+  beside it, the Mesa commit, and the script that produced the file. Nobody edits that file by hand.
+  A program for the card is arithmetic over arrays; anything that decides what the guest does stays
+  in Lean. `THREAT_MODEL.md` says what trusting them means.
 - **No Linux, no C library, nobody else's library for parsing or cryptography in the image.** A new
   dependency in the image needs its case made in `THREAT_MODEL.md`.
 - **`THREAT_MODEL.md` changes with the code**, in the same commit.

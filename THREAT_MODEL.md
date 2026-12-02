@@ -33,6 +33,11 @@ domain holds here, with these additions.
 - **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
+- **Programs for the card are in the image but are not Lean.** `Uniml/Gpu/Programs.lean` holds
+  them as numbers, so the measurement covers them and a quote names exactly which ran. What the
+  numbers mean is not checked by anything here: they are what Mesa's compiler made of the source
+  printed beside them, on a build machine, and whoever relies on a quote trusts that compiler and
+  that build, or compiles the source again and compares. The source is small enough to read.
 - **The card's firmware is NVIDIA's, closed, and not in the image.** `gpu-boot` is sent three files
   over TCP by whoever can reach its port, and hands them to the card. It checks their shape and
   nothing else: every offset and length in them is checked before use, and one checksum that guards

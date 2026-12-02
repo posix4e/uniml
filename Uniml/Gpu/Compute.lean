@@ -1,0 +1,80 @@
+/-
+A job on the card's compute engine: a program, how many groups of threads to run it in, and the
+tables it reads its arguments from.
+
+The card is handed a 384-byte description of the job and told to schedule it. The layout of the
+description is the H100's (version 4), with the fields Mesa's open driver sets for a job of this
+kind, read from its source and from a job it launched on this card. The program reaches its
+arguments through numbered tables of constants. As Mesa compiles a Vulkan shader, table 0 holds
+launch-wide numbers (all zero for us) and table 1 holds, for each array the shader names, sixteen
+bytes: its address, then its length in bytes.
+-/
+import Uniml.Gpu.Channel
+import Uniml.Gpu.Program
+
+namespace Uniml.Gpu
+
+open Kernel
+
+/-- Sets bits `low` to `high` of a block, counted from the low bit of its first byte. -/
+def setBits (b : ByteArray) (low high : Nat) (value : UInt64) : ByteArray := Id.run do
+  let mut b := b
+  for i in [0:high - low + 1] do
+    let at_ := low + i
+    let bit : UInt8 := (1 : UInt8) <<< (at_ % 8).toUInt8
+    let old := get8 b (at_ / 8)
+    b := set8 b (at_ / 8) (if (value >>> i.toUInt64) &&& 1 == 1 then old ||| bit else old &&& ~~~bit)
+  return b
+
+/-- The description of one job: the program at `code`, run in `groups` groups of threads, with the
+tables of constants at the addresses and of the sizes given, table 0 first. Addresses are in the
+channel's address space; a table's is a multiple of 64. -/
+def describe (p : Program) (code : UInt64) (groups : Nat) (tables : Array (UInt64 × Nat)) : ByteArray := Id.run do
+  let mut q := zeros 384
+  q := setBits q 23 25 2                      -- the kind of job: a grid of thread groups
+  q := setBits q 568 568 1                    -- no limit on calls
+  q := setBits q 580 583 4                    -- the version of this layout
+  q := setBits q 608 613 1                    -- memory shared within a group: least, most, wanted
+  q := setBits q 614 619 0x3a
+  q := setBits q 620 625 1
+  q := setBits q 1024 1055 groups.toUInt64    -- the grid: groups across, down, deep
+  q := setBits q 1056 1071 1
+  q := setBits q 1088 1103 1
+  q := setBits q 1152 1167 p.group.toUInt64   -- a group: threads across, down, deep
+  q := setBits q 1168 1183 1
+  q := setBits q 1184 1199 1
+  q := setBits q 1200 1208 p.registers.toUInt64
+  q := setBits q 1216 1247 (code &&& 0xffffffff)
+  q := setBits q 1248 1272 (code >>> 32)
+  for i in [0:tables.size] do
+    let (at_, bytes) := tables[i]!
+    q := setBits q (416 + 4 * i) (416 + 4 * i) 1
+    q := setBits q (1536 + 64 * i) (1567 + 64 * i) ((at_ >>> 6) &&& 0xffffffff)
+    q := setBits q (1568 + 64 * i) (1586 + 64 * i) (at_ >>> 38)
+    q := setBits q (1587 + 64 * i) (1599 + 64 * i) (roundUp bytes 64 / 16).toUInt64
+  return q
+
+/-- A command with its one small value in the same word. -/
+def command (slot method value : UInt32) : UInt32 :=
+  (0x80000000 : UInt32) ||| (value <<< 16) ||| (slot <<< 13) ||| (method >>> 2)
+
+/-- The slot the compute engine is bound at. -/
+def computeSlot : UInt32 := 1
+
+/-- The commands that bind the compute engine on a channel and tell it where in the address space it
+may keep threads' own memory. Those two stretches must be left free of anything else: 16 MiB below
+4 GiB, and from 4 GiB up. Once for a channel, after the engine's object is made. -/
+def computeReady : Array UInt32 :=
+  #[commands computeSlot 0x0000 1, 0xcbc0,
+    commands computeSlot 0x02a0 2, 1, 0,
+    commands computeSlot 0x07b0 2, 0, 0xff000000]
+
+/-- The commands that launch the job described at `description` (a multiple of 256), and then, once
+the engine has nothing left to do, write `mark` to the four bytes at `done`. -/
+def computeLaunch (description done : UInt64) (mark : UInt32) : Array UInt32 :=
+  #[command computeSlot 0x0298 0,
+    commands computeSlot 0x02b4 1, (description >>> 8).toUInt32,
+    command computeSlot 0x02c0 3,
+    commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
+
+end Uniml.Gpu

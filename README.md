@@ -45,7 +45,7 @@ silo-os's `TDX.md` describes, and an NVIDIA H100 bound to `vfio-pci`:
 
 The first starts the guest, which claims the card and its network card and waits. The second sends it
 the card's three firmware files, as Linux distributions ship them for the open driver, and tells it to
-start the card and then to set up a channel on it. The guest answers with what the firmware reported
+start the card, to set up a channel on it and to run three small compiled programs. The guest answers with what the firmware reported
 and what it did:
 
     the firmware is up; it calls the card: NVIDIA H100 NVL
@@ -57,6 +57,9 @@ and what it did:
     a channel made in 117 ms
     the card took a list of commands that does nothing
     the compute engine wrote the sixteen bytes it was sent into shared memory, in 1 ms
+    a compiled program that copies each number: all 4096 right, 12 instructions, 31 microseconds from launch to done
+    a compiled program that doubles each number and adds one: all 4096 right, 14 instructions, 30 microseconds from launch to done
+    a compiled program that adds each number and the seven after it, going round at the end: all 4096 right, 139 instructions, 30 microseconds from launch to done
 
 `gpu-probe`, built and run the same way, only reads the card: every PCI device the guest sees, the
 card's three address ranges and two identity registers, and whether memory shared with the card holds
@@ -68,8 +71,8 @@ files as the guest does, with no card.
 | Path | What |
 | --- | --- |
 | `Uniml/HwSecond.lean` | A second claimed device, added to the unikernel's way to hardware |
-| `Uniml/Gpu/` | The card's driver, as far as it goes: reading the firmware files, the card's security processor, the firmware's message queues, the start, requests to the running firmware, card memory, page tables, a channel |
-| `GpuBoot.lean` | Starts the card's firmware from files sent over TCP, then sets up a channel and has the compute engine write to shared memory |
+| `Uniml/Gpu/` | The card's driver, as far as it goes: reading the firmware files, the card's security processor, the firmware's message queues, the start, requests to the running firmware, card memory, page tables, a channel, a compute job, and the compiled programs (`Programs.lean`, written by a script) |
+| `GpuBoot.lean` | Starts the card's firmware from files sent over TCP, then sets up a channel, has the compute engine write to shared memory, and runs three compiled programs and checks every answer |
 | `GpuProbe.lean`, `FirmwareCheck.lean` | The probe, and the check of the file reading |
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |

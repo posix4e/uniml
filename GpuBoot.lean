@@ -1,5 +1,6 @@
 import Uniml.Gpu.Start
-import Uniml.Gpu.Channel
+import Uniml.Gpu.Compute
+import Uniml.Gpu.Programs
 import Kernel.Net.Serve
 import Platform
 
@@ -109,6 +110,80 @@ def begin (m : Machine) : IO (Machine × String) := do
     tell s!"FAILED: {words e}"
     return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
 
+/-- The bits of the single-precision number that is half of `m`, for `m` below 2^24. The guest has
+no floating point; what a program on the card should answer is worked out in whole numbers. -/
+def halves (m : Nat) : UInt32 :=
+  if m == 0 then 0 else
+    let top := Nat.log2 m
+    ((top + 126) <<< 23 ||| ((m <<< (23 - top)) &&& 0x7fffff)).toUInt32
+
+def wordsToBytes (words : Array UInt32) : ByteArray := words.foldl push32 ByteArray.empty
+
+/-- Three compiled programs run on the card, each over 4,096 numbers in memory shared with it, and
+every number each writes checked against what it should be. -/
+def programTrial (channel : Channel) (engine : Engine) (ticksAMilli : UInt64) : Job String := do
+  let count := 4096
+  let bytes := 4 * count
+  -- One stretch of shared memory, mapped high in the channel's address space, clear of the two
+  -- stretches the engine keeps for threads' own memory.
+  let room ← share 0x40000
+  let base : UInt64 := 0x1000000000
+  channel.session.space.map base room 0x40000 (system := true)
+  discard <| channel.session.space.flush
+  let code : UInt64 := 0x0
+  let numbers : UInt64 := 0x8000
+  let names : UInt64 := 0x9000
+  let job : UInt64 := 0xa000
+  let list : UInt64 := 0xb000
+  let done : UInt64 := 0xc000
+  let input : UInt64 := 0x10000
+  let output : UInt64 := 0x20000
+  Hw.store room (zeros 0x10000)
+  Hw.store (room + input) (wordsToBytes ((Array.range count).map halves))
+  let mut table := zeros 64
+  table := set64 table 0 (base + input)
+  table := set32 table 8 bytes.toUInt32
+  table := set64 table 16 (base + output)
+  table := set32 table 24 bytes.toUInt32
+  Hw.store (room + names) table
+  Hw.store (room + list) (wordsToBytes computeReady)
+  let mut channel ← channel.run engine (base + list) computeReady.size
+  let mut lines : Array (String × UInt64) := #[]
+  let mut mark : UInt32 := 0
+  for (name, program, expected) in
+      ([("copies each number", Programs.copy, fun i => halves i),
+        ("doubles each number and adds one", Programs.twicePlusOne, fun i => halves (2 * i + 2)),
+        ("adds each number and the seven after it, going round at the end", Programs.sumOfEight,
+          fun i => halves ((List.range 8).foldl (fun sum k => sum + (i + k) % count) 0))]
+        : List (String × Program × (Nat → UInt32))) do
+    -- Each program at an address of its own. The card remembers a program by where it is, and one
+    -- written over another at the same place is not noticed.
+    let code := code + (mark * 0x2000).toUInt64
+    mark := mark + 1
+    Hw.store (room + code) (wordsToBytes program.words)
+    Hw.store (room + output) (wordsToBytes (Array.replicate count 0xffffffff))
+    Hw.store (room + job) (describe program (base + code) (count / program.group) #[(base + numbers, 0x800), (base + names, 64)])
+    let launch := computeLaunch (base + job) (base + done) mark
+    Hw.store (room + list + 0x100) (wordsToBytes launch)
+    let before ← Hw.ticks
+    channel ← channel.run engine (base + list + 0x100) launch.size
+    let finished ← waitFor 2000 do return (← Hw.load32 (room + done)) == mark
+    let took := (← Hw.ticks) - before
+    discard <| heard
+    if !finished then refuse s!"the program that {name} did not finish"
+    let got ← Hw.load (room + output) bytes.toUSize
+    let mut wrong := 0
+    for i in [0:count] do
+      if get32 got (4 * i) != expected i then wrong := wrong + 1
+    if wrong != 0 then
+      refuse s!"the program that {name}: {wrong} of {count} numbers wrong; the first four are {(List.range 4).map (fun i => hex (get32 got (4 * i)).toNat)}"
+    lines := lines.push (s!"a compiled program that {name}: all {count} right, {program.words.size / 4} instructions", took)
+  let mut told := ""
+  for (line, took) in lines do
+    if ticksAMilli != 0 then told := told ++ s!"{line}, {took * 1000 / ticksAMilli} microseconds from launch to done\n"
+    else told := told ++ s!"{line}\n"
+  return told
+
 /-- A channel on the started card, and two things sent down it: a list of commands that does
 nothing, and one that has the card's compute engine write sixteen bytes we chose into memory we
 share with it. -/
@@ -122,8 +197,13 @@ def channelTrial (running : Running) : Job String := do
   if (← peek scratch) != 0x600dcafe then refuse "card memory does not read back what was written"
   told := told ++ s!"card memory through the registers: a megabyte zeroed in {took} ms\n"
   let before ← Efi.millis
+  let beforeTicks ← Hw.ticks
   let engine ← prepare running.client running.subdevice
-  told := told ++ s!"the engine's starting state worked out in {(← Efi.millis) - before} ms\n"
+  -- The processor's count of time against the clock, over a stretch long enough to tell.
+  let spent := (← Efi.millis) - before
+  let spentTicks := (← Hw.ticks) - beforeTicks
+  let ticksAMilli := if spent ≥ 20 then spentTicks / spent else 0
+  told := told ++ s!"the engine's starting state worked out in {spent} ms\n"
   let before ← Efi.millis
   let channel ← Channel.fresh engine 2 2 0x100000 0x40000000
   told := told ++ s!"a channel made in {(← Efi.millis) - before} ms\n"
@@ -150,7 +230,7 @@ def channelTrial (running : Running) : Job String := do
   for i in [0:words.size] do
     Hw.store32 (list + 0x100 + (4 * i).toUInt64) words[i]!
   let before ← Efi.millis
-  discard <| channel.run engine 0x200100 words.size
+  let channel ← channel.run engine 0x200100 words.size
   let arrived ← waitFor 2000 do return (← Hw.load32 (target + 12)) == sent[3]!
   let took := (← Efi.millis) - before
   discard <| heard
@@ -159,6 +239,7 @@ def channelTrial (running : Running) : Job String := do
   if !arrived || got != sent then
     refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
   told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into shared memory, in {took} ms\n"
+  told := told ++ (← programTrial channel engine ticksAMilli)
   return told
 
 def tryChannel (m : Machine) : IO (Machine × String) := do

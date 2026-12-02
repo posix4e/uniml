@@ -25,6 +25,18 @@ One host with Intel TDX (two Xeon Gold 6526Y, Linux 7.0, QEMU 10.2.1) and one NV
 
 All on 2026-12-02.
 
+- **Compiled programs run on the card from the unikernel, in a trust domain, and answer right.**
+  The same run again, carried on. Three small compute shaders (`trial/vkmini/run.sh` writes them:
+  copy each number; double it and add one; add each number and the seven after it, going round at the
+  end, which has a loop and a division), compiled by Mesa's compiler on a Linux VM and kept in the
+  image as numbers (`Uniml/Gpu/Programs.lean`, 12, 14 and 139 instructions). The guest puts a
+  program, its tables, 4,096 input numbers and a 384-byte description of the job in memory shared
+  with the card, tells the compute engine to schedule it, and waits for a mark the card writes when
+  the engine is idle again. All 4,096 results of each program are compared with what whole-number
+  arithmetic in Lean says they must be, bit for bit: all right. From launch to done, 30 or 31
+  microseconds each, about 18 of which are the two register writes that go by way of the host. One
+  run. One thing learnt on the way: the card remembers a program by its address, and a second
+  program written over the first at the same address ran as the first.
 - **The unikernel has the card's compute engine do something, in a trust domain.** The same run as
   the start below, carried on (`gpu-boot`, the `c` request, which `scripts/send-firmware` sends
   after the start). In Lean: page tables for an address space of our own, written into card memory;
@@ -196,8 +208,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - The card's attestation in confidential mode, fetched and verified.
 - Anything past the first step of a start in confidential mode (below).
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
-- A program of our own on the card. What ran is a built-in operation of the compute engine (copy
-  these bytes there), not a compiled program.
+- A program that needs memory of its own (a stack, or memory a thread group shares), or reads
+  anything but two arrays. The three that ran need neither.
+- Arrays in card memory. Everything the programs touched was in memory shared with the host.
 - A channel taken down again, a second channel, or anything going wrong on a channel: a bad
   address, a bad command. We do not yet hear of faults except as the firmware's notes.
 - Pages larger than 4 KiB in our tables, and more than a few megabytes mapped.
@@ -212,11 +225,11 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. A program on the card from Lean, in ordinary mode. Memory and a channel are done (above). Left:
-   a compiled program launched as the recorded launches above are. Test: two small programs match
-   a reference bit for bit.
-3. Qwen from Lean, in ordinary mode and stated as not private. Test: the reference token ids.
-4. Confidential mode from Lean: the start with the other signature, the handshake, the card's
+2. Qwen from Lean, in ordinary mode and stated as not private. Test: the reference token ids. In
+   pieces: weights sent over TCP into card memory, hashed on the way; large pages in our tables; the
+   ten to fifteen programs a forward pass needs, each checked against a reference on its own; the
+   tokenizer.
+3. Confidential mode from Lean: the start with the other signature, the handshake, the card's
    attestation checked, one encrypted request, then a program launched. If the last cannot be made to
    work we say so and stop there.
-5. Speed, against the tables above.
+4. Speed, against the tables above.
