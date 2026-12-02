@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Builds a program here as an EFI application on silo-os: the unikernel's minimal runtime and EFI
+# platform, this project's boot/hw.c in place of the unikernel's, and compiled Lean.
+#
+#   scripts/build-efi dev|tdx [executable]   (the executable defaults to gpu-probe)
+#
+# It is the unikernel's own scripts/build-efi with the unikernel found where Lake put it
+# (.lake/packages/silo-os) and the one file swapped. The image is
+# .lake/build/efi/<profile>/<executable>/BOOTX64.EFI. `dev` runs anywhere UEFI does; `tdx` refuses to
+# start outside an Intel TDX trust domain.
+set -euo pipefail
+profile="${1:-tdx}"
+case "$profile" in
+  tdx) require_tdx=1 ;;
+  dev) require_tdx=0 ;;
+  *) echo "usage: scripts/build-efi dev|tdx [executable]" >&2; exit 2 ;;
+esac
+name="${2:-gpu-probe}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$here"
+[[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] || {
+  echo "build-efi: the image is built on x86-64 Linux only" >&2; exit 2; }
+prefix="$(lean --print-prefix)"
+libs="$prefix/lib/lean"
+[[ -f "$libs/libInit.a" && -f "$libs/libStd.a" ]] || {
+  echo "build-efi: missing Lean's archives in $libs" >&2; exit 2; }
+lake build "$name"
+os="$here/.lake/packages/silo-os"
+[[ -d "$os/rt" ]] || { echo "build-efi: silo-os is not at $os (run lake update)" >&2; exit 2; }
+(cd "$os" && lake build mini-print >/dev/null)
+out=".lake/build/efi/$profile/$name"
+objects="$out/obj"
+rm -rf "$objects"
+mkdir -p "$objects"
+flags=(--target=x86_64-unknown-none-elf -ffreestanding -nostdinc -isystem "$prefix/include/clang"
+       -I "$prefix/include" -I "$os/rt" -I "$os/boot" -I "$os/boot/efi" -O2 -fno-stack-protector
+       -mno-red-zone -fPIE
+       -ffile-prefix-map="$os/"=silo-os/ -ffile-prefix-map="$here/"= -ffile-prefix-map="$prefix/"=lean-toolchain/
+       -fdata-sections -ffunction-sections)
+inputs=()
+compile() {
+  local from="$1"; shift
+  local obj="$objects/${#inputs[@]}.o"
+  "$prefix/bin/clang" -c "${flags[@]}" "$@" "$from" -o "$obj"
+  inputs+=("$obj")
+}
+"$os/scripts/print-runtime" "$objects/printed"
+for src in "$os"/rt/*.c "$objects"/printed/*.c; do
+  compile "$src" -Wall -Wextra -Werror
+done
+compile "$os/rt/bare/libc.c" -fno-builtin -Wall -Wextra -Werror
+compile "$os/rt/bare/platform.c" -Wall -Wextra -Werror
+compile "$os/boot/efi/platform.c" -DREQUIRE_TDX="$require_tdx" -Wall -Wextra -Werror
+# This project's way to a device from Lean: the unikernel's, with a second device.
+compile "$here/boot/hw.c" -Wall -Wextra -Werror
+# C from Lake's actual dependency closure, never its hosted platform objects.
+lean=()
+while IFS= read -r arg; do
+  arg="${arg#\"}"; arg="${arg%\"}"
+  case "$arg" in *.c.o.export) compile "${arg%.o.export}" -DNDEBUG -w; lean+=("${arg%.o.export}") ;; esac
+done < ".lake/build/bin/$name.rsp"
+# Lean's library is started for running only, and the parts of it that only the compiler uses stay out
+# of the image (the unikernel's scripts/runtime-start). The program is linked whole first, for the check
+# that nothing the image runs is left unmade by that.
+start=()
+while IFS= read -r arg; do start+=("$arg"); done < <(python3 "$os/scripts/runtime-start" "$objects/start.c" "${lean[@]}")
+[[ ${#start[@]} -gt 0 ]] || exit 1
+link=("$prefix/bin/ld.lld" -pie --no-dynamic-linker -z text -z defs --gc-sections -T "$os/boot/efi/link.ld")
+"${link[@]}" -Map="$objects/whole.map" -o "$objects/whole.elf" "${inputs[@]}" \
+  --start-group "$libs/libInit.a" "$libs/libStd.a" --end-group
+compile "$objects/start.c" -Wall -Wextra -Werror
+"${link[@]}" "${start[@]}" -Map="$objects/image.map" -o "$objects/image.elf" "${inputs[@]}" \
+  --start-group "$libs/libInit.a" "$libs/libStd.a" --end-group
+python3 "$os/scripts/runtime-start" --check "$objects/whole.map" "$objects/image.map"
+rm -f "$objects/whole.elf"
+python3 "$os/boot/efi/mkefi.py" "$objects/image.elf" "$out/BOOTX64.EFI"
+echo "$out/BOOTX64.EFI"

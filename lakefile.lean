@@ -1,0 +1,39 @@
+import Lake
+open Lake DSL
+
+/-! uniml: a language model on a graphics card, driven from a Lean unikernel in a trust domain
+(README.md). The unikernel is silo-os, from the cluck repository, taken as it is at one commit. What is
+here is what a graphics card adds to it. -/
+
+package «uniml»
+
+/-- The unikernel this runs on, at the commit it was built and run against. -/
+require «silo-os» from git "https://github.com/posix4e/cluck" @ "f2c73d6066bf6f72d5567cc1c287f7b8f71d46b8"
+
+/-- What is added to the unikernel's way to hardware, and in time the card's driver. -/
+@[default_target]
+lean_lib Uniml
+
+/-- The platform as an ordinary process, from the unikernel's own source. An ordinary process has no
+hardware; these are there so that a program links and can be type-checked and built by `lake build`. -/
+target platformHosted pkg : System.FilePath := do
+  let src ← inputTextFile (pkg.dir / ".lake" / "packages" / "silo-os" / "rt" / "hosted" / "platform.c")
+  buildO (pkg.buildDir / "rt" / "platform_hosted.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
+/-- The EFI services as an ordinary process finds them: absent. -/
+target efiHosted pkg : System.FilePath := do
+  let src ← inputTextFile (pkg.dir / ".lake" / "packages" / "silo-os" / "rt" / "hosted" / "efi.c")
+  buildO (pkg.buildDir / "rt" / "efi_hosted.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
+/-- The second device as an ordinary process finds it: absent. -/
+target secondHosted pkg : System.FilePath := do
+  let src ← inputTextFile (pkg.dir / "rt" / "hosted.c")
+  buildO (pkg.buildDir / "rt" / "second_hosted.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
+/-- Looks for an NVIDIA card passed through to the guest and says what it finds. Reads only. -/
+lean_exe «gpu-probe» where
+  root := `GpuProbe
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted]

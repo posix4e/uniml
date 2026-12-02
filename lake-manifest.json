@@ -1,0 +1,16 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/posix4e/cluck",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "f2c73d6066bf6f72d5567cc1c287f7b8f71d46b8",
+   "name": "«silo-os»",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "f2c73d6066bf6f72d5567cc1c287f7b8f71d46b8",
+   "inherited": false,
+   "configFile": "lakefile.lean"}],
+ "name": "uniml",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

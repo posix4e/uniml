@@ -1,0 +1,54 @@
+# Threat model
+
+This file changes with the code. It says what is true of the code as it is, then what the project is
+aiming at, and keeps the two apart.
+
+## As the code is
+
+The guest is silo-os at the commit `lakefile.lean` names, with one file of its C swapped (`boot/hw.c`)
+and one Lean module added (`Uniml/HwSecond.lean`). Everything silo-os's own `THREAT_MODEL.md` says of
+the EFI target in a trust domain holds here, with these additions.
+
+- **A second device can be claimed.** A program may take one more PCI device from the firmware than
+  silo-os allows, with six windows and an arena of shared memory of its own, up to 1 GiB. Lean still
+  never gets a pointer: registers are reached by window and offset, and bytes go in and out of an arena
+  only at addresses that were handed out.
+- **The two arenas are not kept apart by the C.** An address that belongs to either arena is accepted
+  by the copy functions whichever device the caller had in mind. Keeping a network card's memory and a
+  graphics card's memory apart is the Lean driver's business.
+- **A passed-through card is the host's hardware.** The firmware turns every register access into a
+  call to the host. The arena is memory the host can read and change at any time. What is copied out of
+  it is the host's word and nothing more.
+- **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
+  answers alike once a model runs. The quote still says which program ran. It says nothing about who
+  else saw the data.
+- **The only program here reads.** `gpu-probe` starts nothing on the card and writes to none of its
+  registers. It is never in an image that serves anything.
+
+## What the project is aiming at
+
+A user seals a prompt to the guest's key and gets a sealed answer and a quote.
+
+Trusted, if this is reached:
+
+- Intel's processor and its TDX module, as for any trust domain.
+- The guest image: silo-os, the code here, and the programs that run on the card.
+- NVIDIA's card and its firmware, which is closed and about 52 MB compressed. The guest would check
+  the card's own attestation and encrypt everything it sends, so the trust rests on NVIDIA's keys and
+  on that firmware doing what NVIDIA says.
+
+Not trusted: the host machine, its operating system, its hypervisor and whoever runs them.
+
+Two things in that list are weaker than the rest of silo-os and we say so plainly.
+
+- **The card's programs are not Lean.** They are compiled on a build machine by a compiler we did not
+  write and carried in the image as bytes. The image measurement covers the bytes. It does not cover
+  what the compiler did to produce them.
+- **Confidential mode with a driver of our own is unproven.** The handshake is in NVIDIA's published
+  kernel source. How work is launched on the card in that mode is not published, and we know of nobody
+  outside NVIDIA who has done it. If it cannot be done, the card stays in ordinary mode and the claim
+  stays at "proven what ran, not private".
+
+## Not addressed
+
+Side channels on the card, timing of answers, and the length of prompts and answers on the wire.
