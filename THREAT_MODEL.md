@@ -19,6 +19,17 @@ domain holds here, with these additions.
 - **A passed-through card is the host's hardware.** The firmware turns every register access into a
   call to the host. The arena is memory the host can read and change at any time. What is copied out of
   it is the host's word and nothing more.
+- **One stretch of a window can be opened to the processor.** `Hw.openDirect` has the C in
+  `boot/hw.c` change the firmware's page tables, which the guest runs on: the pages of that stretch
+  are marked shared with the host, large pages broken up first, in at most four tables of the
+  guest's own. It reads which bit means "shared" from a page of the arena. A wrong edit here could
+  map anything, so this is the most delicate C in the image; it takes an address only inside a window
+  of a claimed device, and whole pages. `gpu-boot` opens one megabyte, the card's view of its own
+  memory. What is read there is the host's word like every other register, only sooner.
+- **The card's tables and a channel's memory are in card memory, which the guest cannot check.** The
+  driver writes page tables and reads them back through the card. A host that answers falsely can
+  make the card map what it likes for the card's own work. In ordinary mode that gives it nothing it
+  did not have: it can read and change everything the card touches anyway.
 - **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
@@ -29,7 +40,7 @@ domain holds here, with these additions.
   the first of them, and that one which checks the rest. So the sender is not trusted, and neither
   is the firmware by the guest: it runs on the card, not in the guest, and what it writes into the
   shared queues is read as untrusted bytes, lengths checked. The quote does not cover the firmware.
-- **Anyone who can reach the port can start the card, once.** There is no check of who is asking.
+- **Anyone who can reach the port can start the card and set up a channel, once each.** There is no check of who is asking.
   This is a trial program. It is never in an image that serves anything.
 - **The guest tells the firmware where the card is.** The addresses of the card's windows and its
   place on the bus go to the firmware as the guest's firmware (TDVF) reported them. They are

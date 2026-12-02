@@ -41,6 +41,8 @@ def main():
         for letter, body in files:
             s.sendall(letter + len(body).to_bytes(4, "big") + body)
         s.sendall(b"s" + (0).to_bytes(4, "big"))
+        if os.environ.get("UNIML_CHANNEL", "1") != "0":
+            s.sendall(b"c" + (0).to_bytes(4, "big"))
         s.shutdown(socket.SHUT_WR)
         while True:
             said = s.recv(65536)

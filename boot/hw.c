@@ -317,6 +317,87 @@ lean_obj_res silo_hw_write_direct(uint64_t address, uint32_t value) {
     return lean_box(0);
 }
 
+// In a trust domain a page is the domain's own or shared with the host, and the page tables say which.
+// The firmware marks the arenas shared and leaves the windows as it found them, which here is the
+// domain's own: a load or store the processor makes on a window is then refused by the host, since
+// there is no memory of the domain's behind it. This marks a stretch of a window shared, a page at a
+// time, in the firmware's own tables, which we run on. It learns which bit says "shared" from the page
+// of an arena, where the firmware has set it. The tables may hold the stretch in pages of 2 MiB or
+// 1 GiB; those are broken into smaller ones first, using a few tables of our own.
+static uint64_t spare_tables[4][512] __attribute__((aligned(4096)));
+static size_t spare_tables_used;
+
+static uint64_t control_register(int which) {
+    uint64_t value = 0;
+    if (which == 0) __asm__ volatile("mov %%cr0, %0" : "=r"(value));
+    else if (which == 3) __asm__ volatile("mov %%cr3, %0" : "=r"(value));
+    else __asm__ volatile("mov %%cr4, %0" : "=r"(value));
+    return value;
+}
+
+// The entry that maps `address`. With `split`, an entry for a large page is first replaced by a table
+// of smaller ones that map the same memory the same way, down to pages of 4 KiB.
+static uint64_t *page_entry(uint64_t address, int split) {
+    const uint64_t where = 0x000ffffffffff000ull;
+    uint64_t *table = (uint64_t *)(uintptr_t)(control_register(3) & where);
+    for (int shift = 39;; shift -= 9) {
+        uint64_t *entry = &table[(address >> shift) & 511];
+        if (!(*entry & 1)) return NULL;
+        if (shift == 12) return entry;
+        if (!(*entry & 0x80)) {
+            table = (uint64_t *)(uintptr_t)(*entry & where);
+            continue;
+        }
+        if (!split) return entry;
+        if (shift == 39 || spare_tables_used == 4) return NULL;
+        uint64_t *lower = spare_tables[spare_tables_used++];
+        uint64_t whole = *entry, step = 1ull << (shift - 9);
+        if (shift == 21) {
+            // In an entry for 4 KiB the bit that marks a large page means something else, and the bit
+            // that says how the page is cached sits where that one was.
+            uint64_t cached = (whole >> 12) & 1;
+            whole = (whole & ~((1ull << 12) | 0x80ull)) | (cached << 7);
+        }
+        for (size_t i = 0; i < 512; i++) lower[i] = whole + i * step;
+        *entry = (uint64_t)(uintptr_t)lower | 0x23 | (whole & 4);
+        table = lower;
+    }
+}
+
+uint8_t silo_hw_open_direct(uint64_t address, size_t size) {
+    uint8_t bar = 0;
+    Device *device = window_of(address, 4, &bar);
+    uint64_t offset = address & 0xffffffff;
+    if (!device->window_start[bar] || !device->arena || size == 0 || (size & 4095) || (offset & 4095) ||
+        size > device->window_size[bar] - offset) return 0;
+    if (control_register(4) & (1ull << 12)) return 0;  // five levels of tables: not what this walks
+    uint64_t *known = page_entry((uint64_t)(uintptr_t)device->arena, 0);
+    if (!known) return 0;
+    uint64_t shared = *known & ((1ull << 51) | (1ull << 47));
+    if (shared != (1ull << 51) && shared != (1ull << 47)) return 0;
+    // The firmware may have its tables closed to writing.
+    uint64_t was = control_register(0);
+    __asm__ volatile("mov %0, %%cr0" : : "r"(was & ~(1ull << 16)));
+    uint8_t done = 1;
+    for (uint64_t page = device->window_start[bar] + offset, end = page + size; page < end; page += 4096) {
+        uint64_t *entry = page_entry(page, 1);
+        if (!entry) { done = 0; break; }
+        *entry |= shared;
+        __asm__ volatile("invlpg (%0)" : : "r"((void *)(uintptr_t)page) : "memory");
+    }
+    __asm__ volatile("mov %0, %%cr0" : : "r"(was));
+    return done;
+}
+
+// And read the same way. The graphics card shows its own memory through a megabyte of its registers,
+// four bytes at a time; asked of the host one by one that is microseconds each, and there are millions.
+uint32_t silo_hw_read_direct(uint64_t address) {
+    uint8_t bar = 0;
+    Device *device = window_of(address, 4, &bar);
+    if (!device->window_start[bar]) rt_stop("a driver read directly from a window the firmware gave no place for");
+    return *(volatile uint32_t *)(uintptr_t)(device->window_start[bar] + (address & 0xffffffff));
+}
+
 // Four bytes of device memory read in one go, at an address that is a multiple of four: a count the
 // other side keeps adding to, which read a byte at a time could come out part old and part new.
 uint32_t silo_hw_load32(uint64_t address) {

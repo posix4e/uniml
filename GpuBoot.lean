@@ -1,4 +1,5 @@
 import Uniml.Gpu.Start
+import Uniml.Gpu.Channel
 import Kernel.Net.Serve
 import Platform
 
@@ -42,6 +43,7 @@ structure Machine where
   image : Option (UInt64 × Nat × ByteArray × ByteArray) := none
   running : Option Running := none
   tried : Bool := false
+  channelTried : Bool := false
 
 /-- What one connection is in the middle of. -/
 structure Upload where
@@ -107,6 +109,76 @@ def begin (m : Machine) : IO (Machine × String) := do
     tell s!"FAILED: {words e}"
     return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
 
+/-- A channel on the started card, and two things sent down it: a list of commands that does
+nothing, and one that has the card's compute engine write sixteen bytes we chose into memory we
+share with it. -/
+def channelTrial (running : Running) : Job String := do
+  let mut told := ""
+  -- How fast card memory is through the opening in the registers.
+  let before ← Efi.millis
+  let scratch ← grab (1 <<< 20)
+  let took := (← Efi.millis) - before
+  poke scratch 0x600dcafe
+  if (← peek scratch) != 0x600dcafe then refuse "card memory does not read back what was written"
+  told := told ++ s!"card memory through the registers: a megabyte zeroed in {took} ms\n"
+  let before ← Efi.millis
+  let engine ← prepare running.client running.subdevice
+  told := told ++ s!"the engine's starting state worked out in {(← Efi.millis) - before} ms\n"
+  let before ← Efi.millis
+  let channel ← Channel.fresh engine 2 2 0x100000 0x40000000
+  told := told ++ s!"a channel made in {(← Efi.millis) - before} ms\n"
+  let list ← share 0x10000
+  channel.session.space.map 0x200000 list 0x10000 (system := true)
+  let target ← share 4096
+  Hw.store target (zeros 4096)
+  channel.session.space.map 0x300000 target 4096 (system := true)
+  discard <| channel.session.space.flush
+  -- Nothing, to the channel itself.
+  Hw.store32 list (commands 0 0x8 1)
+  Hw.store32 (list + 4) 0
+  let channel ← channel.run engine 0x200000 2
+  discard <| heard
+  told := told ++ "the card took a list of commands that does nothing\n"
+  -- The compute engine, bound at slot 1, told to write four words where we can see them.
+  discard <| make channel.session.client channel.handle 0xbeef00c0 0xcbc0
+  let sent : Array UInt32 := #[0x756e696d, 0x6c206f6e, 0x20746865, 0x20483130]
+  let words : Array UInt32 :=
+    #[commands 1 0 1, 0xcbc0,
+      commands 1 0x180 5, 16, 1, 0, 0x300000, 16,
+      commands 1 0x1b0 1, 0x11,
+      (0x60000000 : UInt32) ||| ((4 : UInt32) <<< 16) ||| ((1 : UInt32) <<< 13) ||| ((0x1b4 : UInt32) >>> 2)] ++ sent
+  for i in [0:words.size] do
+    Hw.store32 (list + 0x100 + (4 * i).toUInt64) words[i]!
+  let before ← Efi.millis
+  discard <| channel.run engine 0x200100 words.size
+  let arrived ← waitFor 2000 do return (← Hw.load32 (target + 12)) == sent[3]!
+  let took := (← Efi.millis) - before
+  discard <| heard
+  let mut got : Array UInt32 := #[]
+  for i in [0:4] do got := got.push (← Hw.load32 (target + (4 * i).toUInt64))
+  if !arrived || got != sent then
+    refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
+  told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into shared memory, in {took} ms\n"
+  return told
+
+def tryChannel (m : Machine) : IO (Machine × String) := do
+  let some running := m.running | return (m, "the card is not started\n")
+  if m.channelTried then return (m, "a channel has been tried once already on this start\n")
+  let m := { m with channelTried := true }
+  let tell (line : String) : IO Unit := say s!"gpu-boot: {line}"
+  let some (_, last) := running.regions[0]? | return (m, "the firmware named no usable memory\n")
+  let top := (last + 1) &&& ~~~(0xfffff : UInt64)
+  let direct ← Hw.openDirect (m.card.registers + 0x00700000) (0x100000 : USize)
+  tell (if direct then "the processor reaches the card's memory opening itself" else "the card's memory opening is reached by asking the host each time")
+  let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((1 : UInt64) <<< 30), direct, say := tell }
+  try
+    let (told, _) ← (channelTrial running).run world
+    say s!"gpu-boot: {told}"
+    return (m, told)
+  catch e =>
+    tell s!"FAILED: {words e}"
+    return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
+
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
   if u.head.size < 5 then
@@ -121,6 +193,9 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     -- What may be sent, and how much of it.
     if kind == 's'.toUInt8 && want == 0 then
       let (m, told) ← begin m
+      return ← feed m {} rest (said ++ told)
+    if kind == 'c'.toUInt8 && want == 0 then
+      let (m, told) ← tryChannel m
       return ← feed m {} rest (said ++ told)
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
     if kind == 'g'.toUInt8 && want ≥ 64 && want ≤ 128 <<< 20 && m.arrived == 0 then

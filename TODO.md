@@ -25,6 +25,22 @@ One host with Intel TDX (two Xeon Gold 6526Y, Linux 7.0, QEMU 10.2.1) and one NV
 
 All on 2026-12-02.
 
+- **The unikernel has the card's compute engine do something, in a trust domain.** The same run as
+  the start below, carried on (`gpu-boot`, the `c` request, which `scripts/send-firmware` sends
+  after the start). In Lean: page tables for an address space of our own, written into card memory;
+  a channel in it; the memory the engine keeps a channel's state in, handed to the firmware; a ring
+  and a list of commands in memory shared with the card. Two lists were sent. One does nothing, and
+  the card took it. The other binds the compute engine and tells it to write sixteen bytes we chose
+  to an address that we mapped to shared memory: the bytes were there within a millisecond. This is
+  the open Linux driver's order of requests, taken from a trace of it on this card and firmware.
+  Before a channel can use the engine the firmware has to work out the engine's starting state,
+  which takes a throwaway channel: 247 ms. The channel we keep: 117 ms. One run.
+- **The processor reaches card memory itself.** The card shows its memory through a megabyte of its
+  registers. Asked of the host four bytes at a time, as the trust domain's firmware does for every
+  register, a megabyte took 2,385 ms to zero. The guest's page tables had that megabyte marked as
+  the domain's own memory; with it marked shared (`Hw.openDirect`, in `boot/hw.c`) the processor
+  writes it directly: 47 ms a megabyte. Only that megabyte is opened. Every other register still
+  goes by way of the firmware.
 - **The unikernel starts the card's firmware, in a trust domain.** `gpu-boot` under
   `scripts/run-gpu`, then `scripts/send-firmware /lib/firmware/nvidia` (firmware 570.144, the files
   Ubuntu ships for the open driver). The guest claims a virtio network card and the H100 together,
@@ -180,6 +196,11 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - The card's attestation in confidential mode, fetched and verified.
 - Anything past the first step of a start in confidential mode (below).
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
+- A program of our own on the card. What ran is a built-in operation of the compute engine (copy
+  these bytes there), not a compiled program.
+- A channel taken down again, a second channel, or anything going wrong on a channel: a bad
+  address, a bad command. We do not yet hear of faults except as the firmware's notes.
+- Pages larger than 4 KiB in our tables, and more than a few megabytes mapped.
 - What nouveau does after the firmware is up that is skipped here: telling the card of a page to
   flush writes through, and its interrupts. Nothing has needed them yet.
 - The open stack inside a trust domain. The Qwen runs above were in an ordinary VM.
@@ -191,8 +212,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. A program on the card from Lean, in ordinary mode: memory, a channel, a job launched as the
-   recorded launches above are. Test: two small programs match a reference bit for bit.
+2. A program on the card from Lean, in ordinary mode. Memory and a channel are done (above). Left:
+   a compiled program launched as the recorded launches above are. Test: two small programs match
+   a reference bit for bit.
 3. Qwen from Lean, in ordinary mode and stated as not private. Test: the reference token ids.
 4. Confidential mode from Lean: the start with the other signature, the handshake, the card's
    attestation checked, one encrypted request, then a program launched. If the last cannot be made to
