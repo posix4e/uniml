@@ -1,6 +1,7 @@
 import Uniml.Gpu.Start
-import Uniml.Gpu.Compute
+import Uniml.Gpu.Runner
 import Uniml.Gpu.Programs
+import Uniml.Sha256Stream
 import Kernel.Net.Serve
 import Platform
 
@@ -32,6 +33,20 @@ def say (line : String) : IO Unit := Platform.write (line ++ "\n").toUTF8
 confidential mode. -/
 def signatureNames : String × String := (".fwsignature_gh100", ".fwsignature_cc_gh100")
 
+/-- Weights on their way into card memory. -/
+structure Loading where
+  /-- How many bytes are to come in all. -/
+  bytes : Nat
+  /-- Shared memory they arrive in, and how much of it is filled. -/
+  staging : UInt64
+  staged : Nat := 0
+  /-- How many are in card memory. -/
+  moved : Nat := 0
+  /-- Where the program that moves them is. -/
+  copy : UInt64
+  hash : Uniml.Sha256.Stream := {}
+  began : UInt64
+
 /-- What the machine has, for as long as it runs. -/
 structure Machine where
   card : Card
@@ -45,6 +60,12 @@ structure Machine where
   running : Option Running := none
   tried : Bool := false
   channelTried : Bool := false
+  /-- What work on the card is done against, once a channel is up. -/
+  world : Option World := none
+  runner : Option Runner := none
+  loading : Option Loading := none
+  /-- The weights in card memory: how many bytes, and their hash. -/
+  weights : Option (Nat × ByteArray) := none
 
 /-- What one connection is in the middle of. -/
 structure Upload where
@@ -119,75 +140,58 @@ def halves (m : Nat) : UInt32 :=
 
 def wordsToBytes (words : Array UInt32) : ByteArray := words.foldl push32 ByteArray.empty
 
+def hexOf (bytes : ByteArray) : String := bytes.foldl (fun s b => s ++ hex b.toNat 2) ""
+
+/-- Where things are in the channel's address space. The engine keeps 16 MiB below 4 GiB and what is
+from 4 GiB up for threads' own memory, so ours is either well below or well above. -/
+def ringAt : UInt64 := 0x00100000
+def trialAt : UInt64 := 0x00200000
+def stateAt : UInt64 := 0x40000000
+def roomAt : UInt64 := 0x1000000000
+def stagingAt : UInt64 := 0x1100000000
+def arraysAt : UInt64 := 0x1200000000
+def weightsAt : UInt64 := 0x2000000000
+
+/-- How much arrives before it is moved to card memory. -/
+def stagingBytes : Nat := 16 <<< 20
+
 /-- Three compiled programs run on the card, each over 4,096 numbers in memory shared with it, and
 every number each writes checked against what it should be. -/
-def programTrial (channel : Channel) (engine : Engine) (ticksAMilli : UInt64) : Job String := do
+def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × String) := do
   let count := 4096
   let bytes := 4 * count
-  -- One stretch of shared memory, mapped high in the channel's address space, clear of the two
-  -- stretches the engine keeps for threads' own memory.
-  let room ← share 0x40000
-  let base : UInt64 := 0x1000000000
-  channel.session.space.map base room 0x40000 (system := true)
-  discard <| channel.session.space.flush
-  let code : UInt64 := 0x0
-  let numbers : UInt64 := 0x8000
-  let names : UInt64 := 0x9000
-  let job : UInt64 := 0xa000
-  let list : UInt64 := 0xb000
-  let done : UInt64 := 0xc000
-  let input : UInt64 := 0x10000
-  let output : UInt64 := 0x20000
-  Hw.store room (zeros 0x10000)
-  Hw.store (room + input) (wordsToBytes ((Array.range count).map halves))
-  let mut table := zeros 64
-  table := set64 table 0 (base + input)
-  table := set32 table 8 bytes.toUInt32
-  table := set64 table 16 (base + output)
-  table := set32 table 24 bytes.toUInt32
-  Hw.store (room + names) table
-  Hw.store (room + list) (wordsToBytes computeReady)
-  let mut channel ← channel.run engine (base + list) computeReady.size
-  let mut lines : Array (String × UInt64) := #[]
-  let mut mark : UInt32 := 0
+  let arrays ← share (2 * bytes)
+  runner.channel.session.space.map arraysAt arrays (2 * bytes) (system := true)
+  discard <| runner.channel.session.space.flush
+  Hw.store arrays (wordsToBytes ((Array.range count).map halves))
+  let mut runner := runner
+  let mut told := ""
   for (name, program, expected) in
       ([("copies each number", Programs.copy, fun i => halves i),
         ("doubles each number and adds one", Programs.twicePlusOne, fun i => halves (2 * i + 2)),
         ("adds each number and the seven after it, going round at the end", Programs.sumOfEight,
           fun i => halves ((List.range 8).foldl (fun sum k => sum + (i + k) % count) 0))]
         : List (String × Program × (Nat → UInt32))) do
-    -- Each program at an address of its own. The card remembers a program by where it is, and one
-    -- written over another at the same place is not noticed.
-    let code := code + (mark * 0x2000).toUInt64
-    mark := mark + 1
-    Hw.store (room + code) (wordsToBytes program.words)
-    Hw.store (room + output) (wordsToBytes (Array.replicate count 0xffffffff))
-    Hw.store (room + job) (describe program (base + code) (count / program.group) #[(base + numbers, 0x800), (base + names, 64)])
-    let launch := computeLaunch (base + job) (base + done) mark
-    Hw.store (room + list + 0x100) (wordsToBytes launch)
+    let (r, code) ← runner.load program
+    Hw.store (arrays + bytes.toUInt64) (wordsToBytes (Array.replicate count 0xffffffff))
     let before ← Hw.ticks
-    channel ← channel.run engine (base + list + 0x100) launch.size
-    let finished ← waitFor 2000 do return (← Hw.load32 (room + done)) == mark
+    let r ← r.add program code (count / program.group) #[(arraysAt, bytes), (arraysAt + bytes.toUInt64, bytes)]
+    runner ← r.go
     let took := (← Hw.ticks) - before
-    discard <| heard
-    if !finished then refuse s!"the program that {name} did not finish"
-    let got ← Hw.load (room + output) bytes.toUSize
+    let got ← Hw.load (arrays + bytes.toUInt64) bytes.toUSize
     let mut wrong := 0
     for i in [0:count] do
       if get32 got (4 * i) != expected i then wrong := wrong + 1
     if wrong != 0 then
       refuse s!"the program that {name}: {wrong} of {count} numbers wrong; the first four are {(List.range 4).map (fun i => hex (get32 got (4 * i)).toNat)}"
-    lines := lines.push (s!"a compiled program that {name}: all {count} right, {program.words.size / 4} instructions", took)
-  let mut told := ""
-  for (line, took) in lines do
-    if ticksAMilli != 0 then told := told ++ s!"{line}, {took * 1000 / ticksAMilli} microseconds from launch to done\n"
-    else told := told ++ s!"{line}\n"
-  return told
+    told := told ++ s!"a compiled program that {name}: all {count} right, {program.words.size / 4} instructions"
+    told := told ++ (if ticksAMilli != 0 then s!", {took * 1000 / ticksAMilli} microseconds from launch to done\n" else "\n")
+  return (runner, told)
 
-/-- A channel on the started card, and two things sent down it: a list of commands that does
-nothing, and one that has the card's compute engine write sixteen bytes we chose into memory we
-share with it. -/
-def channelTrial (running : Running) : Job String := do
+/-- A channel on the started card, and things sent down it: a list of commands that does nothing,
+one that has the card's compute engine write sixteen bytes we chose into memory we share with it,
+and three compiled programs. What is left is a runner ready for more. -/
+def channelTrial (running : Running) : Job (Runner × String) := do
   let mut told := ""
   -- How fast card memory is through the opening in the registers.
   let before ← Efi.millis
@@ -205,32 +209,32 @@ def channelTrial (running : Running) : Job String := do
   let ticksAMilli := if spent ≥ 20 then spentTicks / spent else 0
   told := told ++ s!"the engine's starting state worked out in {spent} ms\n"
   let before ← Efi.millis
-  let channel ← Channel.fresh engine 2 2 0x100000 0x40000000
+  let channel ← Channel.fresh engine 2 2 ringAt stateAt
   told := told ++ s!"a channel made in {(← Efi.millis) - before} ms\n"
   let list ← share 0x10000
-  channel.session.space.map 0x200000 list 0x10000 (system := true)
+  channel.session.space.map trialAt list 0x10000 (system := true)
   let target ← share 4096
   Hw.store target (zeros 4096)
-  channel.session.space.map 0x300000 target 4096 (system := true)
+  channel.session.space.map (trialAt + 0x10000) target 4096 (system := true)
   discard <| channel.session.space.flush
   -- Nothing, to the channel itself.
   Hw.store32 list (commands 0 0x8 1)
   Hw.store32 (list + 4) 0
-  let channel ← channel.run engine 0x200000 2
+  let channel ← channel.run engine trialAt 2
   discard <| heard
   told := told ++ "the card took a list of commands that does nothing\n"
   -- The compute engine, bound at slot 1, told to write four words where we can see them.
-  discard <| make channel.session.client channel.handle 0xbeef00c0 0xcbc0
+  let runner ← Runner.fresh channel engine roomAt
   let sent : Array UInt32 := #[0x756e696d, 0x6c206f6e, 0x20746865, 0x20483130]
   let words : Array UInt32 :=
     #[commands 1 0 1, 0xcbc0,
-      commands 1 0x180 5, 16, 1, 0, 0x300000, 16,
+      commands 1 0x180 5, 16, 1, 0, (trialAt + 0x10000).toUInt32, 16,
       commands 1 0x1b0 1, 0x11,
       (0x60000000 : UInt32) ||| ((4 : UInt32) <<< 16) ||| ((1 : UInt32) <<< 13) ||| ((0x1b4 : UInt32) >>> 2)] ++ sent
-  for i in [0:words.size] do
-    Hw.store32 (list + 0x100 + (4 * i).toUInt64) words[i]!
+  Hw.store (list + 0x100) (wordsToBytes words)
   let before ← Efi.millis
-  let channel ← channel.run engine 0x200100 words.size
+  let channel ← runner.channel.run engine (trialAt + 0x100) words.size
+  let runner := { runner with channel }
   let arrived ← waitFor 2000 do return (← Hw.load32 (target + 12)) == sent[3]!
   let took := (← Efi.millis) - before
   discard <| heard
@@ -239,8 +243,8 @@ def channelTrial (running : Running) : Job String := do
   if !arrived || got != sent then
     refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
   told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into shared memory, in {took} ms\n"
-  told := told ++ (← programTrial channel engine ticksAMilli)
-  return told
+  let (runner, more) ← programTrial runner ticksAMilli
+  return (runner, told ++ more)
 
 def tryChannel (m : Machine) : IO (Machine × String) := do
   let some running := m.running | return (m, "the card is not started\n")
@@ -251,14 +255,91 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
   let top := (last + 1) &&& ~~~(0xfffff : UInt64)
   let direct ← Hw.openDirect (m.card.registers + 0x00700000) (0x100000 : USize)
   tell (if direct then "the processor reaches the card's memory opening itself" else "the card's memory opening is reached by asking the host each time")
-  let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((1 : UInt64) <<< 30), direct, say := tell }
+  let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((16 : UInt64) <<< 30), direct, say := tell }
   try
-    let (told, _) ← (channelTrial running).run world
+    let ((runner, told), world) ← (channelTrial running).run world
     say s!"gpu-boot: {told}"
-    return (m, told)
+    return ({ m with world := some world, runner := some runner }, told)
   catch e =>
     tell s!"FAILED: {words e}"
     return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
+
+/-- Runs work on the card against what the machine holds, and keeps what it changed. -/
+def Machine.work {α : Type} (m : Machine) (action : Runner → Job (Runner × α)) : IO (Machine × α) := do
+  let (some world, some runner) := (m.world, m.runner) | fail "no channel has been set up"
+  let ((runner, answer), world) ← (action runner).run world
+  return ({ m with world := some world, runner := some runner }, answer)
+
+/-- Makes ready to take `bytes` of a model's weights: card memory for them, mapped, and shared memory
+they arrive in on their way there. -/
+def weightsBegin (m : Machine) (bytes : Nat) : IO Machine := do
+  if m.weights.isSome || m.loading.isSome then fail "weights have been sent once already on this start"
+  let (m, (staging, copy)) ← m.work fun runner => do
+    let card ← grab bytes 4096 false
+    tell s!"weights go to card memory at {hex card.toNat}, below {hex (← get).free.toNat}"
+    runner.channel.session.space.map weightsAt card bytes
+    let staging ← share stagingBytes
+    runner.channel.session.space.map stagingAt staging stagingBytes (system := true)
+    discard <| runner.channel.session.space.flush
+    let (runner, copy) ← runner.load Programs.copy
+    return (runner, (staging, copy))
+  return { m with loading := some { bytes, staging, copy, began := ← Efi.millis } }
+
+/-- Moves what has been staged into card memory behind what is already there. -/
+def weightsMove (m : Machine) (l : Loading) : IO (Machine × Loading) := do
+  if l.staged == 0 then return (m, l)
+  let (m, _) ← m.work fun runner => do
+    let runner ← runner.add Programs.copy l.copy (roundUp l.staged 256 / 256)
+      #[(stagingAt, l.staged), (weightsAt + l.moved.toUInt64, l.staged)]
+    return (← runner.go, ())
+  return (m, { l with moved := l.moved + l.staged, staged := 0 })
+
+/-- More of the weights, from `bytes` at `at_`. -/
+def weightsTake (m : Machine) (l : Loading) (bytes : ByteArray) (at_ size : Nat) : IO (Machine × Loading) := do
+  let mut m := m
+  let mut l := l
+  let mut at_ := at_
+  let mut left := size
+  for _ in [0:size / stagingBytes + 2] do
+    if left == 0 then break
+    let take := min left (stagingBytes - l.staged)
+    Hw.storeFrom (l.staging + l.staged.toUInt64) bytes at_.toUSize take.toUSize
+    l := { l with staged := l.staged + take }
+    at_ := at_ + take
+    left := left - take
+    if l.staged == stagingBytes then (m, l) ← weightsMove m l
+  let piece := if size == bytes.size then bytes else bytes.extract (at_ - size) at_
+  return (m, { l with hash := l.hash.take piece })
+
+/-- All of the weights have arrived: the last of them moved, then all of it read back from card memory
+and hashed again, as a check of the way there. -/
+def weightsEnd (m : Machine) (l : Loading) : IO (Machine × String) := do
+  let (m, l) ← weightsMove m l
+  let arrived := (← Efi.millis) - l.began
+  let hash := l.hash.done
+  let before ← Efi.millis
+  let mut m := m
+  let mut back : Uniml.Sha256.Stream := {}
+  let mut done := 0
+  for _ in [0:l.bytes / stagingBytes + 1] do
+    if done ≥ l.bytes then break
+    let take := min stagingBytes (l.bytes - done)
+    let (m', _) ← m.work fun runner => do
+      let runner ← runner.add Programs.copy l.copy (roundUp take 256 / 256)
+        #[(weightsAt + done.toUInt64, take), (stagingAt, take)]
+      return (← runner.go, ())
+    m := m'
+    back := back.take (← Hw.load l.staging take.toUSize)
+    done := done + take
+  let read := (← Efi.millis) - before
+  let same := back.done == hash
+  let megabytes := l.bytes >>> 20
+  let mut told := s!"weights: {l.bytes} bytes in card memory, SHA-256 {hexOf hash}\n"
+  told := told ++ s!"they arrived and were moved there in {arrived} ms"
+  if arrived > 0 then told := told ++ s!" ({megabytes * 1000 / arrived.toNat} MiB a second)"
+  told := told ++ s!"\nread back from card memory and hashed again in {read} ms: {if same then "the same" else "NOT THE SAME"}\n"
+  say s!"gpu-boot: {told}"
+  return ({ m with loading := none, weights := if same then some (l.bytes, hash) else none }, told)
 
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
@@ -279,6 +360,11 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       let (m, told) ← tryChannel m
       return ← feed m {} rest (said ++ told)
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
+    if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
+      try
+        let m ← weightsBegin m want
+        return ← feed m u rest said
+      catch e => return (m, none, said ++ s!"refused: {words e}\n")
     if kind == 'g'.toUInt8 && want ≥ 64 && want ≤ 128 <<< 20 && m.arrived == 0 then
       let arrived ← Hw.allocSecond (want + page).toUSize
       if arrived == 0 then return (m, none, said ++ "no shared memory for the firmware\n")
@@ -288,6 +374,17 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     let take := min (u.want - u.got) bytes.size
     let rest := bytes.extract take bytes.size
     let mut u := u
+    let mut m := m
+    if u.kind == 'w'.toUInt8 then
+      let some l := m.loading | return (m, none, said ++ "no weights are expected\n")
+      try
+        let (m', l) ← weightsTake m l bytes 0 take
+        m := { m' with loading := some l }
+        if u.got + take == u.want then
+          let (m', told) ← weightsEnd m l
+          return ← feed m' {} rest (said ++ told)
+        return (m, some { u with got := u.got + take }, said)
+      catch e => return ({ m with loading := none }, none, said ++ s!"FAILED: {words e}\n")
     if u.kind == 'g'.toUInt8 then Hw.storeFrom (m.arrived + u.got.toUInt64) bytes 0 take.toUSize
     else u := { u with held := u.held ++ bytes.extract 0 take }
     u := { u with got := u.got + take }
@@ -301,9 +398,9 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
         let loader ← IO.ofExcept (Loader.parse u.held)
         feed { m with loader := some loader } {} rest (said ++ s!"boot loader: {loader.image.size} bytes\n")
       else
-        let m ← settle m u.want
-        let bytes := match m.image with | some (_, n, _, _) => n | none => 0
-        feed m {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}\n")
+        let settled ← settle m u.want
+        let bytes := match settled.image with | some (_, n, _, _) => n | none => 0
+        feed settled {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}\n")
     catch e => return (m, none, said ++ s!"refused: {words e}\n")
 
 def service : Service Machine Upload where

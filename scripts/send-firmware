@@ -7,8 +7,9 @@ The files are those Linux distributions ship for the open driver, under nvidia/g
 nvidia/ga102/gsp, packed with zstd or not. The version defaults to 570.144, the address to
 127.0.0.1:5035, where scripts/run-gpu forwards the guest's port 5005.
 
-What is sent: a letter (f first-stage image, b boot loader, g the firmware proper, s start), four
-bytes of length, the bytes. What comes back is text, printed as it arrives. The files are NVIDIA's
+What is sent: a letter (f first-stage image, b boot loader, g the firmware proper, s start, c set
+up a channel and try it, w a model's weights from the file UNIML_WEIGHTS names), four bytes of
+length, the bytes. What comes back is text, printed as it arrives. The files are NVIDIA's
 and signed; the card checks them. Nothing here does.
 """
 import os
@@ -43,6 +44,13 @@ def main():
         s.sendall(b"s" + (0).to_bytes(4, "big"))
         if os.environ.get("UNIML_CHANNEL", "1") != "0":
             s.sendall(b"c" + (0).to_bytes(4, "big"))
+        weights = os.environ.get("UNIML_WEIGHTS")
+        if weights:
+            # A model's weights, as one flat file whose length is a multiple of 4096.
+            s.sendall(b"w" + os.path.getsize(weights).to_bytes(4, "big"))
+            with open(weights, "rb") as f:
+                while piece := f.read(1 << 20):
+                    s.sendall(piece)
         s.shutdown(socket.SHUT_WR)
         while True:
             said = s.recv(65536)

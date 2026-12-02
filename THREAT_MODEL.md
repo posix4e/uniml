@@ -33,6 +33,15 @@ domain holds here, with these additions.
 - **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
+- **Weights are not in the image. Their hash is worked out in the guest.** Whoever can reach the
+  port can send weights, once. The guest does not trust the sender: it hashes the bytes as they arrive
+  and says the hash. Nothing yet compares that hash with one the image expects, and it is not yet in a
+  quote; until it is, a reader of the output knows which weights ran only by taking the guest's word
+  over a connection that is not sealed. The check that reads them back from card memory shows the way
+  there loses nothing. It does not show the card keeps them: card memory is the card's.
+- **The SHA-256 is a copy.** `Uniml/Sha256.lean` and `Uniml/Sha256Bytes.lean` are silo-os's files,
+  copied with their namespace changed because the package they live in brings much else. A fix there
+  does not arrive here by itself. `lake exe model-check` holds the copy to the standard's examples.
 - **Programs for the card are in the image but are not Lean.** `Uniml/Gpu/Programs.lean` holds
   them as numbers, so the measurement covers them and a quote names exactly which ran. What the
   numbers mean is not checked by anything here: they are what Mesa's compiler made of the source
@@ -45,7 +54,7 @@ domain holds here, with these additions.
   the first of them, and that one which checks the rest. So the sender is not trusted, and neither
   is the firmware by the guest: it runs on the card, not in the guest, and what it writes into the
   shared queues is read as untrusted bytes, lengths checked. The quote does not cover the firmware.
-- **Anyone who can reach the port can start the card and set up a channel, once each.** There is no check of who is asking.
+- **Anyone who can reach the port can start the card, set up a channel and send weights, once each.** There is no check of who is asking.
   This is a trial program. It is never in an image that serves anything.
 - **The guest tells the firmware where the card is.** The addresses of the card's windows and its
   place on the bus go to the firmware as the guest's firmware (TDVF) reported them. They are

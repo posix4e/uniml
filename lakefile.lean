@@ -47,3 +47,7 @@ lean_exe «firmware-check» where
 lean_exe «gpu-probe» where
   root := `GpuProbe
   moreLinkObjs := #[platformHosted, efiHosted, secondHosted]
+
+/-- Checks of what running a model needs that can be made without a card. -/
+lean_exe «model-check» where
+  root := `ModelCheck

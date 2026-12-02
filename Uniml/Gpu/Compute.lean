@@ -69,12 +69,15 @@ def computeReady : Array UInt32 :=
     commands computeSlot 0x02a0 2, 1, 0,
     commands computeSlot 0x07b0 2, 0, 0xff000000]
 
-/-- The commands that launch the job described at `description` (a multiple of 256), and then, once
-the engine has nothing left to do, write `mark` to the four bytes at `done`. -/
-def computeLaunch (description done : UInt64) (mark : UInt32) : Array UInt32 :=
+/-- The command that has the engine forget what it remembers of memory: the tables of constants, and
+what its threads have read. It keeps both by address, and memory we have changed since is otherwise
+read, here and there, as it was. -/
+def computeForget : Array UInt32 := #[commands computeSlot 0x1698 1, 0x1010]
+
+/-- The commands that launch the job described at `description`, a multiple of 256. -/
+def computeLaunch (description : UInt64) : Array UInt32 :=
   #[command computeSlot 0x0298 0,
     commands computeSlot 0x02b4 1, (description >>> 8).toUInt32,
-    command computeSlot 0x02c0 3,
-    commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
+    command computeSlot 0x02c0 3]
 
 end Uniml.Gpu

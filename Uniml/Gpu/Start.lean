@@ -148,6 +148,10 @@ def notice (m : Message) : String :=
   let what := match m.function with
     | 0x1002 => "a list of register writes it wants done (NOT done)"
     | 0x1003 => "an event"
+    | 0x1004 =>
+      if m.body.size < 40 then "word that a channel was stopped" else
+        s!"word that channel {get32 m.body 4} was stopped: error {get32 m.body 16}, memory fault of kind {get32 m.body 36} at address {hex (get32 m.body 32).toNat}{hex (get32 m.body 28).toNat 8}"
+    | 0x1005 => "word of a memory fault"
     | 0x1006 => "an error: " ++ text (m.body.extract 12 268)
     | 0x100c => "a line of its log"
     | 0x101c => "a note that its registers are locked or unlocked"

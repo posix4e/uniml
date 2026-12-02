@@ -37,6 +37,21 @@ All on 2026-12-02.
   microseconds each, about 18 of which are the two register writes that go by way of the host. One
   run. One thing learnt on the way: the card remembers a program by its address, and a second
   program written over the first at the same address ran as the first.
+- **Weights go from the network into card memory, hashed on the way, and come back the same.**
+  2026-12-02, same machine. `scripts/send-firmware` with `UNIML_WEIGHTS` naming a file sends it after
+  the rest. The guest takes it 16 MiB at a time into memory shared with the card, hashes what arrived
+  (SHA-256, in Lean), and has the card copy each piece into its own memory with the compiled program
+  that copies. Nothing of it stays in the guest's heap. At the end the card copies all of it back, piece
+  by piece, and the guest hashes that too. A 64 MiB file of random bytes: the hash is the file's
+  (`sha256sum` on the host), and what came back from card memory hashes the same. In at 72 MiB a second
+  with the hashing, back at 258. The file was a test file, not a model's weights.
+  Two things learnt, both about what the card remembers by address. It kept the table that names a
+  job's arrays, and ran a later job over the arrays of an earlier one, off the end of them. And its
+  threads kept what they had read: when the guest had put new bytes in the same shared memory, some
+  groups of threads (20 to 180 of 65,536) copied the old. The runner now starts each sending with the
+  command that has the engine forget both (`computeForget`).
+  The firmware's word of a fault is now read: which channel, what kind, what address. That is how the
+  first of the two was found.
 - **The unikernel has the card's compute engine do something, in a trust domain.** The same run as
   the start below, carried on (`gpu-boot`, the `c` request, which `scripts/send-firmware` sends
   after the start). In Lean: page tables for an address space of our own, written into card memory;
@@ -210,7 +225,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
 - A program that needs memory of its own (a stack, or memory a thread group shares), or reads
   anything but two arrays. The three that ran need neither.
-- Arrays in card memory. Everything the programs touched was in memory shared with the host.
+- A job that reads from card memory what an earlier job in the same sending wrote there. A forward
+  pass is a chain of those, and what the card's threads remember (above) makes it a thing to test,
+  not to assume.
+- A model's real weights sent this way, and more than 64 MiB.
 - A channel taken down again, a second channel, or anything going wrong on a channel: a bad
   address, a bad command. We do not yet hear of faults except as the firmware's notes.
 - Pages larger than 4 KiB in our tables, and more than a few megabytes mapped.
