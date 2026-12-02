@@ -140,6 +140,20 @@ int main(int argc, char **argv) {
     CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
     CHECK(vkQueueWaitIdle(queue));
 
+    if (mode >= 9) {
+        /* No expectation built in: print a sum of the output's bits, to set beside another driver's. */
+        uint64_t h = 1469598103934665603ull;
+        uint32_t same = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t bits;
+            memcpy(&bits, &out[i], 4);
+            h = (h ^ bits) * 1099511628211ull;
+            if (out[i] == -7.0f) same++;
+        }
+        printf("sum %016llx, %u never written, out[0..5] = %g %g %g %g %g %g\n", (unsigned long long)h, same,
+               out[0], out[1], out[2], out[3], out[4], out[5]);
+        return 0;
+    }
     uint32_t wrong = 0, untouched = 0, first_wrong = n;
     for (uint32_t i = 0; i < n; i++) {
         float want = 0;

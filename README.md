@@ -8,8 +8,10 @@ program ran and which weights it loaded. There is no Linux in the guest, no NVID
 the guest is one small program that drives the card itself.
 
 **It does not do that yet.** Today the unikernel finds and claims an NVIDIA H100 inside a trust domain
-and reads it. Nothing is started on the card and no model runs. `TODO.md` says what was measured, what
-failed and what comes next. Read it before believing anything here.
+and reads it. It starts nothing on the card and runs no model. Separately, in an ordinary Linux guest,
+Qwen runs on the same card with no NVIDIA software but the card's firmware, which is where the card's
+programs will come from. `TODO.md` says what was measured, what failed and what comes next. Read it
+before believing anything here.
 
 ## What is in the guest
 
@@ -53,7 +55,7 @@ reads the card.
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |
 | `scripts/` | Building the image, running it with a card passed through |
-| `trial/` | Scripts and a small Vulkan test from the measurements in `TODO.md`, run in ordinary Linux guests |
+| `trial/` | From the measurements in `TODO.md`, run in ordinary Linux guests: scripts, a small Vulkan test, and a two-line patch that makes Mesa's open driver work on this card |
 
 ## Licence
 

@@ -50,43 +50,78 @@ All on 2026-12-02.
   `nvidia/gh100/gsp/{gsp,fmc,bootloader}-570.144.bin` in an ordinary VM: "NVIDIA GH100 (180000a1)",
   "gsp: RM version: 570.144", 95,830 MiB, about two seconds from probe to ready. This is the sequence
   a driver in Lean follows (nouveau's `fsp/gh100.c`, `gsp/gh100.c`, `gsp/rm/r535`, `r570`).
-- **The open Vulkan driver takes the card when forced.** Mesa 25.2.8 with
-  `NVK_I_WANT_A_BROKEN_VULKAN_DRIVER=1`: "NVIDIA H100 NVL (NVK GH100)", with 16-bit floats and its
-  matrix units offered. Mesa calls it non-conformant on this chip family.
+- **Qwen runs on this card with no NVIDIA software but the card's firmware.** An ordinary Linux VM,
+  the open kernel driver, Mesa's open Vulkan driver and compiler at commit `c9fd312` with the two
+  changes in `trial/mesa-hopper.patch`, and llama.cpp's Vulkan backend. Both models answer a question
+  sensibly, and Qwen3-4B's first 300 characters are the same as from a run on no card at all.
+  llama.cpp's comparison of single operations against the processor passes every case of the nine
+  operations tried (ADD, ABS, MUL_MAT, RMS_NORM, SILU, ROPE, SOFT_MAX, GET_ROWS, CPY: 4,728 cases).
+  `trial/opencheck.sh` is the run. Speed, same benchmark as above, two runs:
 
-## Found wrong
+  | Model | Prompt tokens a second | Generated tokens a second | Generated, against CUDA |
+  | --- | --- | --- | --- |
+  | Qwen3-0.6B | 7,500 and 9,250 | 311 and 311 | 0.49 |
+  | Qwen3-4B | 1,960 and 1,930 | 100 and 100 | 0.47 |
 
-- **Work sent through the open Vulkan driver does not run on this card.** The smallest job there is,
-  a program that writes 42 to every element of a buffer (`trial/vkmini`), leaves the buffer as it
-  was: 4,096 of 4,096 values never written. The same is so for four other small programs, and for
-  Mesa 25.2.8 and Mesa's development head alike (commit `c9fd312`, 2026-12-02). The software Vulkan
-  driver runs all five rightly. The driver's own dump of what it sends shows the job being handed to
-  the card in the usual way, with a job description in the format Mesa has for this chip family. The
-  call returns without error and the kernel driver logs nothing. So the fault is in how work is
-  launched on this chip family, or under that. Whether Mesa's compiler produces right code for the
-  chip is still untested, since none of its code has run.
-- **So nothing measured over the open stack means anything.** llama.cpp's Vulkan backend "ran" both
-  models at 296 and 265 generated tokens a second on Mesa 25.2.8 and answered with nonsense (Qwen3-4B
-  with a line of the digit 3). Its comparison of each operation against the processor failed every
-  case of the nine operations tried on Mesa's head. These are the speed and the output of jobs that
-  did nothing.
-- **What this leaves open.** A driver of our own launches work itself, so Mesa's launch not working
-  is not the end of the road. But it means there is no open launch sequence known to work on this
-  chip family to copy from. The one that works is in NVIDIA's closed library.
-- **tinygrad's own NVIDIA driver does not run this card.** It does not list the chip family. With its
-  lists widened it starts, and its first copy hangs, with Mesa's compiler and with NVIDIA's alike. So
-  that fault is in how it drives the card and not in a compiler. Not pursued further.
+  Prompt speed is much further behind CUDA's than generation is: roughly a sixth and a twelfth.
+
+  This is with two things switched off that still go wrong (below). It shows that programs for this
+  card can be had from an open compiler, and how a job is launched on it.
+
+## What Mesa gets wrong on this chip family, and how it was found
+
+Mesa says it does not support Hopper cards and has to be forced
+(`NVK_I_WANT_A_BROKEN_VULKAN_DRIVER=1`). Out of the box, at 25.2.8 and at the head alike, nothing it
+sends the card runs: the smallest job there is, a program that writes 42 to every element of a buffer
+(`trial/vkmini`), leaves the buffer untouched, without an error anywhere. llama.cpp over it "ran" at
+296 and 265 generated tokens a second and answered with nonsense: the speed and output of jobs that
+did nothing.
+
+To find out why, we recorded what NVIDIA's own library sends this card for a three-element add
+(tinygrad's ioctl tracer, taught Hopper's channel class), decoded the job description it uploads
+(`trial/qmd_decode.py`) and set it beside Mesa's. And we compiled the same small kernels with
+NVIDIA's compiler for this chip (`trial/sass.sh`) and set the instruction encodings beside Mesa's.
+
+- **Fixed: the job description does not say what kind of job it is.** From version 4 of the format,
+  which this chip family uses, a field gives the kind, and zero means a queue. NVIDIA sends "a grid
+  of thread blocks". Mesa leaves zero, and the card takes the job and does nothing. One line.
+- **Fixed: a branch's target is encoded the old way.** On this chip family (instruction set version
+  90) the target is stored in two pieces. Mesa does that from version 100 on. A program with any
+  branch jumped into nowhere and the card reported "Illegal Instruction Encoding". One number.
+- **Worked around: uniform registers.** With Mesa's compiler using them, a variable integer division
+  still stops with "Illegal Instruction Encoding". `NAK_DEBUG=nougpr` turns them off. Which
+  instruction it is has not been found. NVIDIA's compiler, for the same division, uses none of the
+  uniform-register instructions Mesa emits there.
+- **Worked around: the card's matrix units.** With llama.cpp using them, 90 of 2,882 matrix-multiply
+  cases give wrong numbers; with them off, none. Qwen3 answers sensibly either way, and is a little
+  slower with them on for generation and twice as fast for the prompt (Qwen3-0.6B 293 generated and
+  15,100 prompt tokens a second, Qwen3-4B 98 and 3,810). Not looked into.
+- Square root and exponential give bits that differ from the software Vulkan driver's. No fault is
+  reported and llama.cpp's checks, which allow a tolerance, pass. Taken to be rounding; not checked.
+
+Other differences between NVIDIA's job and Mesa's turned out not to matter for a job to run: the
+code-version field of the job description (NVIDIA sets 0x90, Mesa 0), the group field, and telling
+the compute engine the instruction-set version (NVIDIA does, Mesa does not).
+
+The two fixes are Mesa's to have. They have not been sent anywhere.
+
+tinygrad's own NVIDIA driver does not run this card either. It does not list the chip family; with
+its lists widened it starts, and its first copy hangs, with Mesa's compiler and with NVIDIA's alike.
+Not pursued.
 
 ## Not run
 
 - Anything with the card in its confidential mode: the mode has not been switched on.
 - The probe with a network card claimed and working beside the graphics card.
-- Any program compiled by Mesa actually executing on this card.
+- The open stack inside a trust domain. The runs above were in an ordinary VM.
+- The reference token ids against the open stack's output. The check so far is the text.
+- More than two runs of the open stack's benchmark, or more than one of CUDA's (each run is
+  llama-bench's three repetitions).
 
 ## Next, in order
 
-1. Learn how work is launched on this chip family: record what NVIDIA's own library sends the card for
-   a small job, and compare it with what Mesa sends. Then run Mesa-compiled code with that launch.
+1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
+   wrong. Neither blocks the next steps.
 2. The card's confidential mode with NVIDIA's own driver in a Linux trust domain: whether this card and
    host can do it at all, and how fast.
 3. Network card and graphics card claimed together in the unikernel.
