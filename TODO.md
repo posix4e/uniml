@@ -264,6 +264,26 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **The unikernel agrees keys with the card, in a trust domain.** 2026-12-02, card in confidential
+  mode, `gpu-boot` sent the two images NVIDIA's driver uses for this mode (`scripts/cc-images` takes
+  them out of the driver's published source) in place of the ordinary first two. The guest hands
+  the card's first-stage image a buffer; 373 ms later the card says it waits for a key exchange;
+  the exchange (SPDM 1.1, `Uniml/Gpu/Exchange.lean`) takes 708 ms:
+  - the card sends two certificates (595 and 897 bytes). The first is signed by the certificate
+    NVIDIA's driver has built in for this family of cards, the second by the first;
+  - the card signs the exchange with the key in its second certificate, and the signature holds;
+  - both sides work out the same secret (the card's check value is what our keys give);
+  - the card asks for our certificate and a signature. Both are NVIDIA's driver's, private key and
+    all, out of its published source (`scripts/cc-constants`). The card takes them.
+  One run, right the first time it was tried whole. `trial/cc/README.md` is the map it was written
+  from. `lake exe crypto-check` holds the pieces without a card: the signature we make verifies in
+  Python's `cryptography`, a hidden message is the bytes that package gives, and the built-in
+  certificates are signed one by the next.
+  What this does not show. Which card it is: nothing in the certificates is tied to this card, and
+  dates and revocation are not looked at. What the card runs: its measurements were not asked for.
+  And nothing has been sent under the keys yet: the start stops here, before the firmware proper.
+  The older entries below are from before this.
+
 - **This card and host can do it.** The reference guest started as a trust domain (same disk, same
   driver 580.196.07, the firmware Ubuntu builds for TDX), with the card in confidential mode:
   `nvidia-smi conf-compute` says "CC status: ON", "CC Environment: PRODUCTION", "DevTools Mode: OFF".
@@ -306,8 +326,11 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 ## Not run
 
-- The card's attestation in confidential mode, fetched and verified.
-- Anything past the first step of a start in confidential mode (below).
+- The card's attestation in confidential mode (its measurements), fetched and verified.
+- Anything past the key exchange in confidential mode: no request has gone to the firmware under
+  the keys, and the firmware proper has not come up in that mode from our start.
+- The key exchange with anything wrong on purpose: a certificate changed, a card that answers
+  late, a second exchange on one start. One good run is all there is.
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
 - A program that needs memory of its own (a stack, or memory a thread group shares), or reads
   anything but two arrays. The three that ran need neither.
@@ -343,8 +366,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    steps where the 3 microseconds a job costs is most of it, the two serial scans that pick the
    token, wider loads), a model worth using, and a long context. Test: the reference ids still, and
    tokens a second against llama.cpp's 311 over Mesa and 633 with CUDA.
-3. Confidential mode from Lean: the start with the other signature, the handshake (its cryptography
-   is written and checked, above; the messages are not), the card's
-   attestation checked, one encrypted request, then a program launched. If the last cannot be made to
-   work we say so and stop there.
+3. Confidential mode from Lean. Done: the start with the mode's own images, and the key exchange.
+   Next: the first requests to the firmware enciphered under the agreed keys, and the firmware up;
+   the card's measurements asked for and checked; then card memory reached, a channel, and a
+   program launched. NVIDIA's published source does not show how a compute job is launched in this
+   mode (`trial/cc/README.md`, section 8), so the last step is the open one. If it cannot be made
+   to work we say so and stop there.
 4. Speed, against the tables above.

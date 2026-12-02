@@ -58,7 +58,25 @@ domain holds here, with these additions.
   gives wrong ids, not a wrong program: every number read from it is checked against its size. Text
   from a user is tokenized with `plainIds`, which never yields the model's control words, however the
   text is written.
-- **Cryptography for the card's key exchange is written here, and is not yet in any image.**
+- **The key exchange with the card says less than it seems to.** In confidential mode `gpu-boot`
+  agrees keys with the card (`Uniml/Gpu/Exchange.lean`). What is checked: the card's certificates
+  are signed, one by the next, from a certificate of NVIDIA's that is in the image
+  (`SpdmConstants.third`, taken from NVIDIA's driver source), and the key in the last one signed
+  this exchange. So the other end holds a key NVIDIA certified for a card of this family. Not
+  checked: which card (nothing ties a certificate to the card in this machine), dates, revocation,
+  and what the card is running, since its measurements are not asked for. A card of the same
+  family in somebody else's hands, or a key taken out of one, would pass. This is what NVIDIA's own
+  driver checks at this point and no more; the measurements are the next thing to add.
+  The certificates are read by the unikernel's X.509 reader before anything vouches for them: they
+  are the host's bytes as much as the card's until the signature holds.
+  Our side proves nothing. The card asks for a certificate and an RSA signature, and both come
+  from a key pair whose private half NVIDIA publishes in its driver source. It is in the image
+  (`SpdmConstants.privateExponent`) and is no secret. `Uniml/Crypto/Pss.lean` signs with it on
+  `Nat`s, in time that depends on the key, which is right only because the key is public; that
+  code must never be given a secret key.
+  The secret number of our half of the exchange is 48 bytes of the processor's randomness
+  (`Platform.random`), taken as they come.
+- **Cryptography for the card's key exchange is written here.** It is in the `gpu-boot` image now.
   `Uniml/Crypto/`: AES-256 in Galois/Counter Mode, HMAC and HKDF over SHA-384, and the exchange on
   P-384. They are here because the card's firmware speaks nothing else and nobody else's library may
   go in the image. They are held to published examples and to an independent implementation
@@ -67,16 +85,14 @@ domain holds here, with these additions.
   instead of looking it up, the tag's multiplication and the curve's ladder choose under masks, the
   secret number is never a `Nat`. Nothing checks that property; the unikernel has a checker for its
   small language (`Mini/Constant.lean`) that this code is not written in. What Lean's compiler and
-  the C compiler make of it is not examined either. The secret number for an exchange has to come
-  from the platform's randomness, which is not wired in yet.
+  the C compiler make of it is not examined either.
 - **The unikernel's own cryptography is built from its source in place.** SHA-384, signature
   checking and certificate reading are silo-os's `evm/Tls`, compiled by this repository's
   `lakefile.lean` from the checkout Lake makes, at the pinned commit. No copy is kept, so there is
   nothing to drift; the cost is that this repository's build reaches into another package's
   directory.
-- **The SHA-256 is a copy.** `Uniml/Sha256.lean` and `Uniml/Sha256Bytes.lean` are silo-os's files,
-  copied with their namespace changed because the package they live in brings much else. A fix there
-  does not arrive here by itself. `lake exe model-check` holds the copy to the standard's examples.
+- **The SHA-256 is the unikernel's too**, built in place the same way; `Uniml/Sha256.lean` only
+  gives it this project's name. It was a copy before the in-place build existed.
 - **What a job runs and over what is kept in card memory.** The programs, each job's description
   and its list of arrays are written into card memory once and used for every token after. The guest
   does not read them back before each use. They are the card's to keep, as the weights are: a card or

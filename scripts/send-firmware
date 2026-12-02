@@ -37,8 +37,16 @@ def main():
     root = sys.argv[1]
     version = sys.argv[2] if len(sys.argv) > 2 else "570.144"
     host, _, port = (sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1:5035").rpartition(":")
-    files = [(b"f", read(root, "gh100", "fmc", version)),
-             (b"b", read(root, "gh100", "bootloader", version)),
+    # For a card in confidential mode the first two are other images, which scripts/cc-images
+    # writes: UNIML_FMC and UNIML_LOADER name them.
+    def named(variable, family, name):
+        path = os.environ.get(variable)
+        if path:
+            with open(path, "rb") as f:
+                return f.read()
+        return read(root, family, name, version)
+    files = [(b"f", named("UNIML_FMC", "gh100", "fmc")),
+             (b"b", named("UNIML_LOADER", "gh100", "bootloader")),
              (b"g", read(root, "ga102", "gsp", version))]
     with socket.create_connection((host, int(port)), timeout=120) as s:
         for letter, body in files:

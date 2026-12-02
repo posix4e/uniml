@@ -1,4 +1,5 @@
 import Uniml.Gpu.Queue
+import Uniml.Gpu.Exchange
 
 /-! # Starting the card's firmware
 
@@ -188,7 +189,7 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   -- attestation has been checked, which nothing here does yet.
   let mode := (← c.read 0x001182cc) &&& 3
   let confidential := mode == 1
-  if mode != 0 then say s!"the card says it is in confidential mode ({mode}); starting it is as far as this goes there"
+  if mode != 0 then say s!"the card says it is in confidential mode ({mode})"
   let signature := if confidential then fw.signatureConfidential else fw.signature
   -- The first-stage image and the boot loader, where the card can read them.
   let fmcAt ← place fw.fmc.image
@@ -214,9 +215,13 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     regions := push64 (push64 (push64 regions (tag name)) at_) size.toUInt64
     regions := regions ++ ByteArray.mk #[1, 1, 0, 0, 0, 0, 0, 0]
   let regionsAt ← place (regions ++ zeros (page - regions.size))
-  -- The first two requests wait in the queue for the firmware to find when it starts.
-  q ← q.push c 72 (systemInfo seat) (numbered := false)
-  q ← q.push c 73 settings (numbered := false)
+  -- The first two requests wait in the queue for the firmware to find when it starts. In
+  -- confidential mode they may not: they go later, enciphered, once there are keys.
+  if !confidential then
+    q ← q.push c 72 (systemInfo seat) (numbered := false)
+    q ← q.push c 73 settings (numbered := false)
+  -- In confidential mode, a buffer for the key exchange the first-stage image will want.
+  let exchangeAt ← if confidential then place (zeros Spdm.bufferBytes) else pure 0
   -- The description of what is to be loaded and how the card's memory is to be laid out around it.
   let reserved := 0x200000
   let description ← place <| Id.run do
@@ -244,23 +249,37 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     b := set64 b 16 description
     b := set8 b 36 1
     b := set32 b 40 2
-    return set64 b 48 regionsAt
+    b := set64 b 48 regionsAt
+    if confidential then
+      -- The buffer is in this machine's memory, at this address, and this much of it may be used.
+      b := set32 b 56 1
+      b := set64 b 64 exchangeAt
+      b := set32 b 72 Spdm.usable.toUInt32
+    return b
   say s!"shared memory laid out: first-stage image at {hex fmcAt.toNat}, firmware table at {hex table.toNat}, queues at {hex queuesAt.toNat}"
   Fsp.run c fw.fmc fmcAt handover reserved
   say "the security processor accepted the first-stage image"
   if confidential then
-    -- As far as this goes in that mode. In it the first-stage image next waits for a key exchange
-    -- (SPDM) that nothing here can do yet. What the card's registers show meanwhile is said, for
-    -- whoever writes that.
-    let mut last : Array UInt32 := #[]
+    -- The card's main processor's registers become readable, then the first-stage image's part
+    -- that does the key exchange says it is waiting (`trial/cc/README.md`, 1.2, steps 4 and 5).
     let began := (← Efi.millis).toNat
-    for _ in [0:4000000] do
-      let now := #[← c.read 0x00110040, ← c.read 0x00110044, ← c.read 0x001100f4, ← c.read 0x00111388]
-      if now != last then
-        say s!"at {(← Efi.millis).toNat - began} ms: mailbox {hex now[0]!.toNat} {hex now[1]!.toNat}, lock {hex now[2]!.toNat}, processor {hex now[3]!.toNat}"
-        last := now
-      if (← Efi.millis).toNat > began + 4000 then break
-    throw (IO.userError "confidential mode: the first-stage image was accepted; the key exchange it waits for is not written")
+    let readable ← waitFor 4000 do
+      let v ← c.read 0x001100f4
+      return v != 0 && v &&& 0xffffff00 != 0xbadf4100
+    if !readable then
+      throw (IO.userError s!"confidential mode: the main processor's registers did not become readable ({hex (← c.read 0x001100f4).toNat})")
+    let waiting ← waitFor 4000 do return (← c.read Spdm.mailbox) != 0
+    let word ← c.read Spdm.mailbox
+    say s!"at {(← Efi.millis).toNat - began} ms the card's mailbox reads {hex word.toNat}, the second {hex (← c.read 0x00110044).toNat}, lock {hex (← c.read 0x001100f4).toNat}"
+    if !waiting || word != Spdm.cardWaiting then
+      throw (IO.userError s!"confidential mode: the card did not say it waits for a key exchange (mailbox {hex word.toNat})")
+    say "the card waits for a key exchange"
+    -- The key exchange, whole. What it proves and what it does not is said in `Exchange.lean`.
+    let link : Spdm.Link := { card := c, buffer := exchangeAt }
+    let started := (← Efi.millis).toNat
+    let keys ← Exchange.establish link (fun n => Platform.random n.toUSize) say
+    say s!"keys agreed with the card in {(← Efi.millis).toNat - started} ms (session {hex keys.session.toNat})"
+    throw (IO.userError "confidential mode: keys are agreed with the card; the enciphered requests that follow are not written")
   -- The first-stage image runs with the card's main processor shut off from this side. It says it is
   -- done by letting go; until then one of its registers holds where its arguments are, and afterwards
   -- nothing, or an error.

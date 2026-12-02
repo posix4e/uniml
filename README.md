@@ -87,9 +87,11 @@ files as the guest does, with no card.
 | `GpuBoot.lean` | Starts the card's firmware from files sent over TCP, then sets up a channel, has the compute engine write to shared memory, runs three compiled programs and checks every answer, takes a file of weights into card memory, hashing it, and answers prompts with Qwen3-0.6B |
 | `Uniml/Model/` | Qwen3-0.6B as a queue of compute jobs: where each array lives and what each job is given. `QwenPrograms.lean` is written by a script |
 | `Uniml/Text/` | Qwen's tokenizer: text cut into pieces, byte pairs joined, ids back to text. `Classes.lean` is written by a script |
-| `Uniml/Sha256*.lean` | SHA-256, copied from the unikernel's TLS client, and a form of it for bytes that arrive in pieces |
+| `Uniml/Sha256*.lean` | SHA-256, the unikernel's own under this project's name, and a form of it for bytes that arrive in pieces |
 | `Uniml/Proof.lean` | What an answer asked for with proof carries, and what a report of it is over |
-| `Uniml/Crypto/` | What the card's confidential mode will need: AES-256 in Galois/Counter Mode, HKDF over SHA-384, the exchange on P-384. Not used by an image yet |
+| `Uniml/Crypto/` | What the card's confidential mode needs: AES-256 in Galois/Counter Mode, HKDF over SHA-384, the exchange on P-384, an RSA signature made with a published key |
+| `Uniml/Gpu/Spdm.lean`, `Exchange.lean`, `SpdmConstants.lean` | The key exchange with a card in confidential mode: how a message gets to the card, the exchange itself, and the constants NVIDIA's driver carries for it |
+| `scripts/cc-images`, `scripts/cc-constants` | Take the confidential mode's two images and the exchange's constants out of NVIDIA's published driver source |
 | `GpuProbe.lean`, `FirmwareCheck.lean`, `ModelCheck.lean`, `CryptoCheck.lean` | The probe, the check of the file reading, and checks that need no card |
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |

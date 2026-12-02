@@ -1,6 +1,9 @@
 import Uniml.Crypto.Gcm
 import Uniml.Crypto.Hkdf384
 import Uniml.Crypto.P384
+import Uniml.Crypto.Pss
+import Uniml.Gpu.Exchange
+import Tls.Sha256
 
 /-! Checks, as an ordinary process, of the cryptography written in this repository against
 published examples, and against values an independent implementation gave for inputs chosen here
@@ -92,6 +95,49 @@ def main : IO UInt32 := do
   if (P384.shared? secretA (ByteArray.mk (Array.replicate 96 0xff))).isSome then
     IO.println "FAILED: P-384 takes coordinates that are not below the prime"
     failed := failed + 1
+  -- The signature the card asks of us, made with the key NVIDIA publishes: printed, so that an
+  -- independent implementation can be asked whether it verifies, and opened again here.
+  let digest := Tls.Sha512.hash384 "what was said".toUTF8
+  let signature := Pss.sign Uniml.Gpu.SpdmConstants.modulus Uniml.Gpu.SpdmConstants.privateExponent digest (counting 48 7)
+  IO.println s!"pss: {hexOf signature}"
+  let key : Tls.Rsa.Key := { modulus := Tls.natOf Uniml.Gpu.SpdmConstants.modulus, exponent := 0x10001, size := 384 }
+  let opened := (Tls.Rsa.opened key signature).getD ByteArray.empty
+  let salted := Tls.Sha512.hash384 (ByteArray.mk (Array.replicate 8 0) ++ digest ++ counting 48 7)
+  failed := failed + (← check "RSA-PSS: the signature opens to its own hash and end byte"
+    (hexOf (opened.extract (opened.size - 49) opened.size)) (hexOf (salted.push 0xbc)))
+  -- The key exchange's own pieces: the block a key is expanded with, a secured record against the
+  -- independent implementation, and the same record read back, whole and with one bit changed.
+  failed := failed + (← check "exchange: the block for a cipher key" (hexOf (Uniml.Gpu.Exchange.info 32 "key")) "20007370646d312e31206b6579")
+  let message := ByteArray.mk #[0x11, 0xe5, 1, 0] ++ counting 60
+  let record := Uniml.Gpu.Exchange.secure 0x1234ffff (counting 32) (counting 12 100) 3 message
+  failed := failed + (← check "exchange: a secured record" (hexOf (Tls.Sha256.hash record)) "4b6893df6757e687d1f2c7f0324eb85539bc3b5548ba8f607f31e9a88d2c32e9")
+  failed := failed + (← check "exchange: a secured record read back"
+    (match Uniml.Gpu.Exchange.reveal 0x1234ffff (counting 32) (counting 12 100) 3 record with | .ok m => hexOf m | .error e => e) (hexOf message))
+  for (what, changed, count) in [("one bit changed", record.set! 20 (record.get! 20 ^^^ 1), (3 : UInt64)),
+      ("its length changed", record.set! 4 (record.get! 4 ^^^ 1), 3), ("another count", record, 4)] do
+    if let .ok _ := Uniml.Gpu.Exchange.reveal 0x1234ffff (counting 32) (counting 12 100) count changed then
+      IO.println s!"FAILED: exchange: a secured record with {what} is taken"
+      failed := failed + 1
+  -- NVIDIA's built-in certificates read, and each signed by the one above it.
+  match Tls.X509.read? Uniml.Gpu.SpdmConstants.root, Tls.X509.read? Uniml.Gpu.SpdmConstants.second, Tls.X509.read? Uniml.Gpu.SpdmConstants.third with
+  | some root, some second, some third =>
+    if !(Tls.X509.signedBy root root.key && Tls.X509.signedBy second root.key && Tls.X509.signedBy third second.key) then
+      IO.println "FAILED: exchange: the built-in certificates are not signed one by the next"
+      failed := failed + 1
+    if Tls.X509.signedBy third root.key then
+      IO.println "FAILED: exchange: a certificate passes as signed by one that did not sign it"
+      failed := failed + 1
+  | _, _, _ =>
+    IO.println "FAILED: exchange: a built-in certificate cannot be read"
+    failed := failed + 1
+  -- A chain as a card would send it, split into its certificates; and one that does not start
+  -- from the certificate built in is refused.
+  let chain := ByteArray.mk (Array.replicate 52 0) ++ Uniml.Gpu.SpdmConstants.second ++ Uniml.Gpu.SpdmConstants.third
+  failed := failed + (← check "exchange: a chain split" (match Uniml.Gpu.Exchange.certificates chain with | .ok c => s!"{c.map (·.size)}" | .error e => e) "#[654, 686]")
+  if let .ok _ := Uniml.Gpu.Exchange.cardKey chain then
+    IO.println "FAILED: exchange: a chain not signed from the built-in certificate is taken"
+    failed := failed + 1
   if failed == 0 then
     IO.println "crypto-check: AES-256, GCM, HMAC-SHA-384, HKDF-SHA-384 and P-384 give the published and the cross-checked values"
+    IO.println "crypto-check: the key exchange's pieces hold: a signature that opens, a secured record, the built-in certificates"
   return (if failed == 0 then 0 else 1)
