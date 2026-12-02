@@ -18,5 +18,6 @@ structure Program where
   /-- How many of the card's branch registers it uses, for where threads that took different ways
   meet again. A job that says too few goes wrong without a fault. -/
   barriers : Nat := 0
+  deriving Inhabited
 
 end Uniml.Gpu

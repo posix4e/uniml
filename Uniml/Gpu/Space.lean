@@ -63,6 +63,24 @@ def map (s : Space) (address target : UInt64) (bytes : Nat) (system : Bool := fa
     if i == 0 || (at_ >>> 12) &&& 0x1ff == 0 then table ← s.pages at_
     poke64 (table + ((at_ >>> 12) &&& 0x1ff) * 8) ((target + (i * 4096).toUInt64) ||| kind)
 
+/-- Maps `bytes` at `address` to card memory at `target` in pages of 2 MiB: one entry where `map`
+writes 512, and far fewer for the card to look up. Both must be multiples of 2 MiB, the stretch of
+address space must have no small pages in it, and what is mapped is rounded up to whole pages, so the
+card memory must be that long. -/
+def mapLarge (s : Space) (address target : UInt64) (bytes : Nat) (readOnly : Bool := false) : Job Unit := do
+  if address &&& 0x1fffff != 0 || target &&& 0x1fffff != 0 then refuse "a large mapping that does not start on a large page"
+  let access : UInt64 := 0x10 + (if readOnly then 4 else 0)
+  let kind : UInt64 := (1 : UInt64) ||| (access <<< 3)
+  let count := roundUp bytes 0x200000 / 0x200000
+  let mut table : UInt64 := 0
+  for i in [0:count] do
+    let at_ := address + (i * 0x200000).toUInt64
+    if i == 0 || (at_ >>> 21) &&& 0xff == 0 then table := (← s.path at_)[4]!
+    let entry := table + ((at_ >>> 21) &&& 0xff) * 16
+    if (← peek64 (entry + 8)) != 0 then refuse "a large mapping over small pages"
+    -- The first half of the entry is the large page; the second, a table of small ones, stays empty.
+    poke64 entry ((target + (i * 0x200000).toUInt64) ||| kind)
+
 /-- Has the card forget what it remembers of this space's tables. -/
 def flush (s : Space) : Job Bool := do
   let card := (← get).card

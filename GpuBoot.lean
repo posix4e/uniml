@@ -158,6 +158,9 @@ def stagingAt : UInt64 := 0x1100000000
 def arraysAt : UInt64 := 0x1200000000
 def weightsAt : UInt64 := 0x2000000000
 
+/-- Whether the weights are mapped in pages of 2 MiB. -/
+def largePages : Bool := true
+
 /-- How much arrives before it is moved to card memory. -/
 def stagingBytes : Nat := 16 <<< 20
 
@@ -281,9 +284,9 @@ they arrive in on their way there. -/
 def weightsBegin (m : Machine) (bytes : Nat) : IO Machine := do
   if m.weights.isSome || m.loading.isSome then fail "weights have been sent once already on this start"
   let (m, (staging, copy)) ← m.work fun runner => do
-    let card ← grab bytes 4096 false
-    tell s!"weights go to card memory at {hex card.toNat}, below {hex (← get).free.toNat}"
-    runner.channel.session.space.map weightsAt card bytes
+    let card ← grab (roundUp bytes 0x200000) 0x200000 false
+    if largePages then runner.channel.session.space.mapLarge weightsAt card bytes
+    else runner.channel.session.space.map weightsAt card bytes
     let staging ← share stagingBytes
     runner.channel.session.space.map stagingAt staging stagingBytes (system := true)
     discard <| runner.channel.session.space.flush
@@ -373,10 +376,13 @@ def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool
   let model := { model with position := 0 }
   let never : UInt32 := if through then Qwen.endOfTurn else 0xffffffff
   let never2 : UInt32 := if through then Qwen.endOfText else 0xffffffff
-  Hw.store32 (model.shared + 16 * 452 + 4) never
-  Hw.store32 (model.shared + 16 * 452 + 8) never2
+  let (m, _) ← m.work fun runner => do
+    model.never never never2
+    return (runner, ())
   let stop (id : UInt32) : Bool := !through && (id == Qwen.endOfTurn || id == Qwen.endOfText)
   let before ← Efi.millis
+  let startTicks ← Hw.ticks
+  let startSpent := match m.runner with | some runner => runner.spent | none => #[0, 0, 0]
   let (m, (model, first)) ← m.work fun runner => do
     let (runner, model, out) ← model.answer runner prompt 1 stop
     return (runner, (model, out))
@@ -400,12 +406,28 @@ def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool
     model := model'
     out := out ++ more
   let after ← Efi.millis
+  -- Where the time went, by the processor's count, as shares of all of it.
+  if let some runner := m.runner then
+    let ticks := (← Hw.ticks) - startTicks
+    let share (i : Nat) : UInt64 := (runner.spent[i]! - startSpent[i]!) * 1000 / (max ticks 1)
+    say s!"gpu-boot: of the time, in thousandths: writing the list {share 0}, the card taking it {share 1}, waiting for the mark {share 2}"
   return ({ m with model := some model }, out, middle - before, after - middle)
 
 /-- How fast, in words. -/
 def pace (prompt made : Nat) (first rest : UInt64) : String :=
   let perSecond (n : Nat) (ms : UInt64) : String := if ms == 0 then "too fast to time" else s!"{n * 1000 / ms.toNat} tokens a second"
   s!"{prompt} tokens in and the first out in {first} ms ({perSecond prompt first}); {made - min made 1} more in {rest} ms ({perSecond (made - min made 1) rest})"
+
+/-- Times each kind of the model's jobs, as the Linux trial did, at position 149. -/
+def askProfile (m : Machine) : IO (Machine × String) := do
+  let (m, model) ← modelReady m
+  let before ← Efi.millis
+  let beforeTicks ← Hw.ticks
+  Efi.idle
+  for _ in [0:40] do Efi.idle
+  let ticksAMilli := ((← Hw.ticks) - beforeTicks) / (max ((← Efi.millis) - before) 1)
+  let (m, told) ← m.work fun runner => model.profile runner 149 200 ticksAMilli
+  return (m, told)
 
 /-- A request with token ids in it: how many new tokens, whether to go through the end tokens, then
 the prompt's ids, all 32-bit numbers, least significant byte first. Answered with the new ids. -/
@@ -456,6 +478,11 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     if kind == 'c'.toUInt8 && want == 0 then
       let (m, told) ← tryChannel m
       return ← feed m {} rest (said ++ told)
+    if kind == 'q'.toUInt8 && want == 0 then
+      try
+        let (m, told) ← askProfile m
+        return ← feed m {} rest (said ++ told)
+      catch e => return (m, none, said ++ s!"FAILED: {words e}\n")
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
     if kind == 't'.toUInt8 && want > 0 && want ≤ 16 <<< 20 then return ← feed m u rest said
     if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then return ← feed m u rest said

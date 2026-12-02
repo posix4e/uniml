@@ -4,7 +4,7 @@ Qwen3-0.6B on the card: one token in, the next token out, as a fixed sequence of
 The arithmetic is eleven small programs (`QwenPrograms.lean`; their sources, what each does and how
 they were checked are in `trial/qwen/`). What is here is the part that decides nothing about numbers:
 where each array lives, which arrays each job is given, and in what order the jobs run. For a token
-the guest writes the position (and, for a prompt token, the token) into shared memory, sends the
+the guest writes the position (and, for a prompt token, the token) into card memory, sends the
 same queue of jobs again, and reads one whole number back: the token the card picked. The guest does
 no floating point.
 
@@ -89,8 +89,9 @@ end Qwen
 structure Qwen where
   /-- How many positions the caches have room for. -/
   most : Nat
-  /-- Shared memory the guest writes the position and token into and reads the next token from. -/
-  shared : UInt64
+  /-- Card memory that holds the small arrays, the three the guest itself writes among them: the
+  table of parameters, the position with the table of turns, and the token. -/
+  small : UInt64
   /-- The jobs whose size goes with the position. -/
   scores : Array Nat
   /-- How many jobs take a token in, and how many more pick the next. -/
@@ -98,13 +99,15 @@ structure Qwen where
   all : Nat
   /-- The position of the next token to go in. -/
   position : Nat := 0
+  /-- One token's jobs as they were queued: a name, the program and where it is, the groups, the arrays. -/
+  plan : Array (String × Program × UInt64 × Nat × Array (UInt64 × Nat)) := #[]
 
 namespace Qwen
 
-def parametersAt : UInt64 := 0
-def turnsAt : UInt64 := 0x2000
-def tokenAt : UInt64 := 0x3000
-def sharedBytes : Nat := 0x4000
+/-- Where in the small arrays' card memory the three are that the guest writes. -/
+def parametersAt : UInt64 := 0xa0000
+def turnsAt : UInt64 := 0xb0000
+def tokenAt : UInt64 := 0xb8000
 
 /-- Sets the model up: arrays in card memory, the tables in shared memory, the programs, and the
 queue of jobs for one token. `weights` is where the channel sees the weights; `at_` is a stretch of
@@ -114,40 +117,47 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
     (never : UInt32 × UInt32 := (0xffffffff, 0xffffffff)) : Job (Runner × Qwen) := do
   if runner.jobs != 0 then refuse "the runner has jobs queued"
   let space := runner.channel.session.space
-  -- The three small arrays the guest itself reads or writes.
-  let shared ← share sharedBytes
-  Hw.store shared (zeros sharedBytes)
-  Hw.store (shared + parametersAt) (parameters most never)
-  Hw.store (shared + turnsAt + 64) (turns.foldl push32 ByteArray.empty)
-  space.map at_ shared sharedBytes (system := true)
-  -- The rest are the card's alone, each at a place of its own in the address space.
-  let mut next := at_ + 0x200000
-  let mut made : Array (UInt64 × Nat) := #[]
-  for bytes in [4096, 256, 4096, 32 * vocabulary * 4, 16384, 8192, 28 * most * 1024 * 4, 28 * most * 1024 * 4,
-      most * 16 * 4, 8192, 12288, vocabulary * 4, 2560, 2560] do
-    let card ← grab bytes 4096 false
-    space.map next card bytes
-    made := made.push (next, bytes)
-    next := next + (roundUp bytes 0x200000).toUInt64
+  -- All arrays are the card's alone, in card memory, in pages of 2 MiB. The small ones share one
+  -- such page. None is in memory shared with the host, though three are written from here: a job that
+  -- read even one number from shared memory took up to 20 microseconds longer, more the more of the
+  -- card's processors took part, and most of a token's jobs read the table of parameters.
+  if most > 1024 then refuse "more positions than the arrays are laid out for"
+  let large (bytes : Nat) (va : UInt64) : Job (UInt64 × UInt64 × Nat) := do
+    let card ← grab (roundUp bytes 0x200000) 0x200000 false
+    space.mapLarge va card bytes
+    return (card, va, bytes)
+  let (small, smallAt, _) ← large 0x200000 at_
+  let within (offset bytes : Nat) : UInt64 × Nat := (smallAt + offset.toUInt64, bytes)
+  let x := within 0x00000 4096
+  let ss := within 0x10000 256
+  let xn := within 0x20000 4096
+  let qkv := within 0x30000 16384
+  let q := within 0x40000 8192
+  let att := within 0x50000 8192
+  let h := within 0x60000 12288
+  let bv := within 0x70000 2560
+  let bi := within 0x80000 2560
+  let s := within 0x90000 (most * 16 * 4)
+  let logits := within 0x100000 (vocabulary * 4)
+  let (_, partAt, partBytes) ← large (32 * vocabulary * 4) (at_ + 0x10000000)
+  let (_, kcAt, cacheBytes) ← large (28 * most * 1024 * 4) (at_ + 0x20000000)
+  let (_, vcAt, _) ← large (28 * most * 1024 * 4) (at_ + 0x30000000)
+  let part := (partAt, partBytes)
+  let kc := (kcAt, cacheBytes)
+  let vc := (vcAt, cacheBytes)
   discard <| space.flush
+  -- The table of parameters and the table of turns, written through the card's memory opening.
+  let table := parameters most never
+  for i in [0:table.size / 4] do poke (small + parametersAt + (4 * i).toUInt64) (get32 table (4 * i))
+  for i in [0:16] do poke (small + turnsAt + (4 * i).toUInt64) 0
+  for i in [0:turns.size] do poke (small + turnsAt + 64 + (4 * i).toUInt64) turns[i]!
+  poke (small + tokenAt) 0
   let w := (weights, weightsBytes)
-  let g := (at_ + turnsAt, 320)
-  let t := (at_ + tokenAt, 16)
-  let p (r : Nat) : UInt64 × Nat := (at_ + parametersAt + (16 * r).toUInt64, 16)
-  let x := made[0]!
-  let ss := made[1]!
-  let xn := made[2]!
-  let part := made[3]!
-  let qkv := made[4]!
-  let q := made[5]!
-  let kc := made[6]!
-  let vc := made[7]!
-  let s := made[8]!
-  let att := made[9]!
-  let h := made[10]!
-  let logits := made[11]!
-  let bv := made[12]!
-  let bi := made[13]!
+  let g := (smallAt + turnsAt, 320)
+  let t := (smallAt + tokenAt, 16)
+  let p (r : Nat) : UInt64 × Nat := (smallAt + parametersAt + (16 * r).toUInt64, 16)
+  let names := #["embed", "sumsq", "rmsnorm", "matvec", "sum_parts", "silu_mul", "qk_rope", "att_scores",
+    "att_mix", "argmax1", "argmax2"]
   -- The programs, each at a place of its own for good.
   let mut r := runner
   let mut codes : Array UInt64 := #[]
@@ -195,23 +205,54 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
   jobs := jobs.push (sumParts, vocabulary / 64, #[p 451, part, logits])
   jobs := jobs.push (argmax1, 10, #[p 452, logits, bv, bi])
   jobs := jobs.push (argmax2, 1, #[p 453, bv, bi, t])
+  let mut plan : Array (String × Program × UInt64 × Nat × Array (UInt64 × Nat)) := #[]
   for ((program, code), groups, arrays) in jobs do
     r ← r.add program code groups arrays
-  return (r, { most, shared, scores, body, all := jobs.size })
+    let name := match codes.toList.idxOf? code with
+      | some i => names[i]!
+      | none => "?"
+    plan := plan.push (name, program, code, groups, arrays)
+  return (r, { most, small, scores, body, all := jobs.size, plan })
+
+/-- Names up to two tokens the card is never to pick; 0xffffffff for none. -/
+def never (m : Qwen) (first second : UInt32) : Job Unit := do
+  poke (m.small + parametersAt + 16 * 452 + 4) first
+  poke (m.small + parametersAt + 16 * 452 + 8) second
 
 /-- Takes one token in at the next position. With `pick`, also has the card pick the token that
 follows and returns it; without, returns 0. `token` is none when the token going in is the one the
 card picked last, which is already where the card reads it. -/
 def step (m : Qwen) (runner : Runner) (token : Option UInt32) (pick : Bool) : Job (Runner × Qwen × UInt32) := do
   if m.position ≥ m.most then refuse "no room left in the model's caches"
-  Hw.store32 (m.shared + turnsAt) m.position.toUInt32
+  poke (m.small + turnsAt) m.position.toUInt32
   if let some id := token then
     if id.toNat ≥ vocabulary then refuse "a token the model does not have"
-    Hw.store32 (m.shared + tokenAt) id
+    poke (m.small + tokenAt) id
   for job in m.scores do runner.resize job (m.position / 4 + 1)
   let runner ← runner.again (if pick then m.all else m.body)
-  let picked ← if pick then Hw.load32 (m.shared + tokenAt) else pure 0
+  let picked ← if pick then peek (m.small + tokenAt) else pure 0
   return (runner, { m with position := m.position + 1 }, picked)
+
+/-- How long each kind of job takes: the first token's sixteen and the last six, each sent `times`
+times over in one sending, as position `position` would have it. Returns a line for each, in
+hundredths of a microsecond a job by the processor's count (`ticksAMilli` of them to a millisecond).
+The model's own queue is put back after. What is in the arrays afterwards is not an answer to
+anything. -/
+def profile (m : Qwen) (runner : Runner) (position times : Nat) (ticksAMilli : UInt64) : Job (Runner × String) := do
+  poke (m.small + turnsAt) position.toUInt32
+  let mut r := { runner with queued := #[], jobs := 0, lead := 0 }
+  let mut told := ""
+  for k in (List.range 16) ++ (List.range (m.all - m.body)).map (· + m.body) do
+    let (name, program, code, groups, arrays) := m.plan[k]!
+    let groups := if m.scores.contains k then position / 4 + 1 else groups
+    for _ in [0:times] do r ← r.add program code groups arrays
+    let before ← Hw.ticks
+    r ← r.go
+    let took := (← Hw.ticks) - before
+    let hundredths := took * 100000 / (max ticksAMilli 1) / times.toUInt64
+    told := told ++ s!"{k} {name} x{groups}: {hundredths / 100}.{hundredths % 100 / 10}{hundredths % 10} microseconds\n"
+  for (_, program, code, groups, arrays) in m.plan do r ← r.add program code groups arrays
+  return (r, told)
 
 /-- Takes `prompt` in and returns the tokens the card picks after it: `count` of them, or fewer when
 `stop` says a picked token ends the answer (that token is not returned). -/

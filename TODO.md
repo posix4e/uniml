@@ -50,10 +50,36 @@ All on 2026-12-02.
   (`trial/ref-0.6B.json`), which is also where PyTorch in 32-bit floats leaves the bf16 list. Three runs,
   the same ids. Asked in text "Explain in three sentences why the sky is blue.", it answered in
   three sentences about scattering; the text goes through the Lean tokenizer both ways.
-  Speed: about 100 tokens a second generated (98 to 101 in three runs), 110 for a prompt of 23. The
-  same programs driven from Linux through Mesa gave 164. llama.cpp on this model on this card gave
-  633 with CUDA and 311 over Mesa (tables below). So this is a sixth of CUDA, and slow for now:
-  427 small jobs a token, one thread group doing little in most of them.
+  Speed: 195 to 215 tokens a second generated (210, 195 and 215 in three measurements over two
+  starts), and a prompt of 23 taken in at 247 a second once the model is set up. The same programs
+  driven from Linux through Mesa gave 164. llama.cpp on this
+  model on this card gave 633 with CUDA and 311 over Mesa (tables below). So this is a third of
+  CUDA: 427 small jobs a token, one thread group doing little in most of them.
+  The first runs gave 100. What made the difference was where things the card reads lie. A job that
+  read even one number from memory shared with the host took up to 20 microseconds longer, more
+  the more of the card's processors took part; and a job whose description and program were in
+  shared memory took 3 microseconds longer again. All of it is now in card memory, written through
+  the card's memory opening: the table of parameters, the position, the token, the programs, the
+  descriptions. Pages of 2 MiB for the weights and the arrays made no difference that could be
+  measured. Each kind of job, 200 times over in one sending at position 149, in microseconds a job,
+  beside the same from Linux (`trial/qwen/README.md`):
+
+  | Job | From the unikernel | From Linux through Mesa |
+  | --- | --- | --- |
+  | embed | 2.6 | 3.8 |
+  | sumsq | 2.8 | 4.2 |
+  | rmsnorm | 4.2 | 5.8 |
+  | matvec for q, k, v | 8.4 | 9.7 |
+  | sum_parts | 7.8 | 9.2 |
+  | qk_rope | 6.1 | 7.6 |
+  | att_scores | 14.3 | 15.6 |
+  | att_mix | 22.8 | 23.7 |
+  | matvec for the MLP's first half | 10.3 | 12.0 |
+  | silu_mul | 13.3 | 14.8 |
+  | matvec for the logits | 162 | 170 |
+  | argmax1, argmax2 | 49, 64 | 48.5, 69.4 |
+
+  97 in 100 parts of a token's time is the card working; the guest's own part is the rest.
   Two things were wrong on the way, neither with a fault. A program with branches that threads of a
   group take differently needs the job description to say how many branch registers it uses, and
   ours said none. And the engine has to be told to forget what it has read before each job that
@@ -282,8 +308,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    wrong. Neither blocks the next steps.
 2. Qwen from Lean in ordinary mode, made honest and quick: the weights' and tokenizer's hashes and
    the answer in a quote, over the sealed path the unikernel has; then speed (one job for several
-   steps where the 4 microseconds a job costs is most of it, large pages, wider loads), a model worth
-   using, and a long context. Test: the reference ids still, and tokens a second against Mesa's 164.
+   steps where the 3 microseconds a job costs is most of it, the two serial scans that pick the
+   token, wider loads), a model worth using, and a long context. Test: the reference ids still, and
+   tokens a second against llama.cpp's 311 over Mesa and 633 with CUDA.
 3. Confidential mode from Lean: the start with the other signature, the handshake, the card's
    attestation checked, one encrypted request, then a program launched. If the last cannot be made to
    work we say so and stop there.

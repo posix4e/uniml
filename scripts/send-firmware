@@ -67,6 +67,8 @@ def main():
         if ask:
             body = int(os.environ.get("UNIML_NEW", "200")).to_bytes(4, "little") + ask.encode("utf-8")
             s.sendall(b"p" + len(body).to_bytes(4, "big") + body)
+        if os.environ.get("UNIML_PROFILE"):
+            s.sendall(b"q" + (0).to_bytes(4, "big"))
         s.shutdown(socket.SHUT_WR)
         while True:
             said = s.recv(65536)

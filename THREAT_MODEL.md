@@ -49,6 +49,11 @@ domain holds here, with these additions.
 - **The SHA-256 is a copy.** `Uniml/Sha256.lean` and `Uniml/Sha256Bytes.lean` are silo-os's files,
   copied with their namespace changed because the package they live in brings much else. A fix there
   does not arrive here by itself. `lake exe model-check` holds the copy to the standard's examples.
+- **What a job runs and over what is kept in card memory.** The programs, each job's description
+  and its list of arrays are written into card memory once and used for every token after. The guest
+  does not read them back before each use. They are the card's to keep, as the weights are: a card or
+  a host that changed them would change the answer, and in the card's ordinary mode nothing here
+  would notice.
 - **Programs for the card are in the image but are not Lean.** `Uniml/Gpu/Programs.lean` holds
   them as numbers, so the measurement covers them and a quote names exactly which ran. What the
   numbers mean is not checked by anything here: they are what Mesa's compiler made of the source
