@@ -39,6 +39,12 @@ domain holds here, with these additions.
   quote; until it is, a reader of the output knows which weights ran only by taking the guest's word
   over a connection that is not sealed. The check that reads them back from card memory shows the way
   there loses nothing. It does not show the card keeps them: card memory is the card's.
+- **The tokenizer's vocabulary is a file, like the weights.** Text is cut by Lean in the image, with
+  Unicode tables that `scripts/unicode-classes` wrote. Which bytes join into which id comes from a
+  file made by `scripts/pack-tokenizer`, to be hashed on arrival as the weights are. A wrong file
+  gives wrong ids, not a wrong program: every number read from it is checked against its size. Text
+  from a user is tokenized with `plainIds`, which never yields the model's control words, however the
+  text is written.
 - **The SHA-256 is a copy.** `Uniml/Sha256.lean` and `Uniml/Sha256Bytes.lean` are silo-os's files,
   copied with their namespace changed because the package they live in brings much else. A fix there
   does not arrive here by itself. `lake exe model-check` holds the copy to the standard's examples.

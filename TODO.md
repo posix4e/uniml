@@ -37,6 +37,16 @@ All on 2026-12-02.
   microseconds each, about 18 of which are the two register writes that go by way of the host. One
   run. One thing learnt on the way: the card remembers a program by its address, and a second
   program written over the first at the same address ran as the first.
+- **Qwen's tokenizer in Lean gives the reference's ids.** 2026-12-02, as an ordinary process
+  (`lake exe model-check tokens.bin reference.txt`), not yet in the guest. `Uniml/Text/` cuts text as
+  the model's `tokenizer.json` says (its pattern written out by hand; there is no regular expression
+  engine), joins byte pairs, and finds the model's control words. The vocabulary and the 151,387 joins
+  come as one flat file (`scripts/pack-tokenizer`, 4 MB), not in the image. Against the Hugging Face
+  tokenizer on 76 texts (English, punctuation, numbers, runs of spaces and line breaks, Chinese,
+  Japanese, Korean, emoji, accents, code, the chat template, an empty text, a long word): the same ids
+  for 75, and the ids give back the text. The other one is not composed text (Unicode NFC) and is
+  refused: composing is not done here, and text is checked with the standard's quick test instead, so
+  that we never tokenize something other than what the reference would have seen.
 - **Weights go from the network into card memory, hashed on the way, and come back the same.**
   2026-12-02, same machine. `scripts/send-firmware` with `UNIML_WEIGHTS` naming a file sends it after
   the rest. The guest takes it 16 MiB at a time into memory shared with the card, hashes what arrived
@@ -229,6 +239,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
   pass is a chain of those, and what the card's threads remember (above) makes it a thing to test,
   not to assume.
 - A model's real weights sent this way, and more than 64 MiB.
+- The tokenizer in the guest, and on texts chosen to break it. The 76 were written by hand. Unicode
+  here is 16.0; the reference's regular expression library may be on another version, and a letter
+  new in one of them would be cut differently.
 - A channel taken down again, a second channel, or anything going wrong on a channel: a bad
   address, a bad command. We do not yet hear of faults except as the firmware's notes.
 - Pages larger than 4 KiB in our tables, and more than a few megabytes mapped.
