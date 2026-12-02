@@ -160,15 +160,25 @@ and survives until it is set back. Both directions worked.
 - **The unikernel's probe reads the same in this mode**: the same identity registers, the same
   windows, the shared memory holds.
 
+- **Our own start gets one step into this mode, and we know the next.** `gpu-boot` with the card in
+  confidential mode, using the second signature the firmware file carries for it
+  (`.fwsignature_cc_gh100`; the open Linux driver uses the ordinary one): the card's security
+  processor accepts the first-stage image, as in ordinary mode. Then nothing: the four registers the
+  ordinary start watches all read zero for four seconds, and the register that gives the card's
+  memory size reads zero too. NVIDIA's open kernel source (`kernel_gsp_gh100.c`, release 570.144)
+  says what it does at this point: it hands the first-stage image a buffer for a key exchange (SPDM),
+  waits for a register to say the card's side of that is ready, does the exchange, derives keys,
+  queues its first requests encrypted, and only then does the firmware go on. We passed no buffer.
+  So the next piece of confidential mode is that exchange, from Lean: P-384, AES-256-GCM, SHA-384
+  and the card's certificate chain. One try, 2026-12-02.
+
 Not done here: the card's attestation report was not fetched or checked, and nothing was measured
 about what the host can see in this mode. We take NVIDIA's word for what the mode protects.
 
 ## Not run
 
 - The card's attestation in confidential mode, fetched and verified.
-- The start in confidential mode. The firmware file has a second signature for this card in that
-  mode (`.fwsignature_cc_gh100`), which the open Linux driver does not use; that may be the whole of
-  why it stops there, or not. Not tried.
+- Anything past the first step of a start in confidential mode (below).
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
 - What nouveau does after the firmware is up that is skipped here: telling the card of a page to
   flush writes through, and its interrupts. Nothing has needed them yet.

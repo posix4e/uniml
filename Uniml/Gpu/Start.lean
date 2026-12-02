@@ -22,8 +22,10 @@ structure Firmware where
   /-- Where the firmware proper lies, a whole number of pages from a page boundary. -/
   image : UInt64
   imageBytes : Nat
-  /-- The signature that goes with this kind of card, as the file has it. -/
+  /-- The signature that goes with this kind of card in its ordinary mode, as the file has it. -/
   signature : ByteArray
+  /-- And the one for its confidential mode. -/
+  signatureConfidential : ByteArray
 
 /-- What is known of the machine the card sits in, for the firmware to be told. -/
 structure Seat where
@@ -177,10 +179,17 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   -- How much memory the card has, in megabytes, from a register that can be read before anything runs.
   let memory := (← c.read 0x001183a4).toUInt64 <<< 20
   say s!"the card says it has {memory >>> 20} MiB"
+  -- Which mode the card was put in before it was last reset, by its own account. The firmware has a
+  -- signature for each. This is the host's word: the card is believed about its mode only once its
+  -- attestation has been checked, which nothing here does yet.
+  let mode := (← c.read 0x001182cc) &&& 3
+  let confidential := mode == 1
+  if mode != 0 then say s!"the card says it is in confidential mode ({mode}); starting it is as far as this goes there"
+  let signature := if confidential then fw.signatureConfidential else fw.signature
   -- The first-stage image and the boot loader, where the card can read them.
   let fmcAt ← place fw.fmc.image
   let loaderAt ← place fw.loader.image
-  let signatureAt ← place (fw.signature ++ zeros (roundUp fw.signature.size 256 - fw.signature.size))
+  let signatureAt ← place (signature ++ zeros (roundUp signature.size 256 - signature.size))
   let table ← imageTable fw.image fw.imageBytes
   -- What the firmware is given when it starts: three buffers to log into, and its arguments, which
   -- say where the queues are.
@@ -218,7 +227,7 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     b := set64 b 56 fw.loader.dataOffset.toUInt64
     b := set64 b 64 fw.loader.manifestOffset.toUInt64
     b := set64 b 72 signatureAt
-    b := set64 b 80 (roundUp fw.signature.size 256).toUInt64
+    b := set64 b 80 (roundUp signature.size 256).toUInt64
     b := set64 b 104 reserved.toUInt64
     b := set64 b 128 (heapBytes memory).toUInt64
     b := set64 b 160 0x100000
@@ -235,6 +244,19 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
   say s!"shared memory laid out: first-stage image at {hex fmcAt.toNat}, firmware table at {hex table.toNat}, queues at {hex queuesAt.toNat}"
   Fsp.run c fw.fmc fmcAt handover reserved
   say "the security processor accepted the first-stage image"
+  if confidential then
+    -- As far as this goes in that mode. In it the first-stage image next waits for a key exchange
+    -- (SPDM) that nothing here can do yet. What the card's registers show meanwhile is said, for
+    -- whoever writes that.
+    let mut last : Array UInt32 := #[]
+    let began := (← Efi.millis).toNat
+    for _ in [0:4000000] do
+      let now := #[← c.read 0x00110040, ← c.read 0x00110044, ← c.read 0x001100f4, ← c.read 0x00111388]
+      if now != last then
+        say s!"at {(← Efi.millis).toNat - began} ms: mailbox {hex now[0]!.toNat} {hex now[1]!.toNat}, lock {hex now[2]!.toNat}, processor {hex now[3]!.toNat}"
+        last := now
+      if (← Efi.millis).toNat > began + 4000 then break
+    throw (IO.userError "confidential mode: the first-stage image was accepted; the key exchange it waits for is not written")
   -- The first-stage image runs with the card's main processor shut off from this side. It says it is
   -- done by letting go; until then one of its registers holds where its arguments are, and afterwards
   -- nothing, or an error.

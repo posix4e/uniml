@@ -26,8 +26,9 @@ open Uniml.Gpu
 
 def say (line : String) : IO Unit := Platform.write (line ++ "\n").toUTF8
 
-/-- The signature in the firmware file that goes with this card in its ordinary mode. -/
-def signatureName : String := ".fwsignature_gh100"
+/-- The signatures in the firmware file that go with this card: in its ordinary mode, and in its
+confidential mode. -/
+def signatureNames : String × String := (".fwsignature_gh100", ".fwsignature_cc_gh100")
 
 /-- What the machine has, for as long as it runs. -/
 structure Machine where
@@ -37,8 +38,8 @@ structure Machine where
   loader : Option Loader := none
   /-- Where the firmware proper was put as it arrived, and how much room was set aside there. -/
   arrived : UInt64 := 0
-  /-- The firmware proper, found in what arrived: where, how long, and its signature. -/
-  image : Option (UInt64 × Nat × ByteArray) := none
+  /-- The firmware proper, found in what arrived: where, how long, and its two signatures. -/
+  image : Option (UInt64 × Nat × ByteArray × ByteArray) := none
   running : Option Running := none
   tried : Bool := false
 
@@ -68,10 +69,13 @@ def settle (m : Machine) (length : Nat) : IO Machine := do
   if namesSize > 65536 || namesAt + namesSize > length then fail "firmware: its names are not inside the file"
   let names ← Hw.load (m.arrived + namesAt.toUInt64) namesSize.toUSize
   let (imageAt, imageBytes) ← IO.ofExcept (elfFind table names length ".fwimage")
-  let (signatureAt, signatureBytes) ← IO.ofExcept (elfFind table names length signatureName)
   if imageBytes == 0 || imageBytes % page != 0 then fail s!"firmware: an image of {imageBytes} bytes"
-  if signatureBytes == 0 || signatureBytes > 65536 then fail s!"firmware: a signature of {signatureBytes} bytes"
-  let signature ← Hw.load (m.arrived + signatureAt.toUInt64) signatureBytes.toUSize
+  let signed (name : String) : IO ByteArray := do
+    let (at_, bytes) ← IO.ofExcept (elfFind table names length name)
+    if bytes == 0 || bytes > 65536 then fail s!"firmware: a signature of {bytes} bytes"
+    Hw.load (m.arrived + at_.toUInt64) bytes.toUSize
+  let signature ← signed signatureNames.1
+  let confidential ← signed signatureNames.2
   -- Down to the page boundary below it, a megabyte at a time from the front, so that nothing is
   -- written over before it has been read.
   let down := imageAt % page
@@ -81,18 +85,18 @@ def settle (m : Machine) (length : Nat) : IO Machine := do
     for i in [0:(imageBytes + step - 1) / step] do
       let n := min step (imageBytes - i * step)
       Hw.store (to + (i * step).toUInt64) (← Hw.load (to + (down + i * step).toUInt64) n.toUSize)
-  return { m with image := some (to, imageBytes, signature) }
+  return { m with image := some (to, imageBytes, signature, confidential) }
 
 /-- Starts the card, saying each step on the console, and what came of it for whoever asked. -/
 def begin (m : Machine) : IO (Machine × String) := do
   if m.tried then return (m, "the card has been started once already; it needs a reset before another try\n")
-  let (some fmc, some loader, some (image, imageBytes, signature)) := (m.fmc, m.loader, m.image)
+  let (some fmc, some loader, some (image, imageBytes, signature, signatureConfidential)) := (m.fmc, m.loader, m.image)
     | return (m, "not all three firmware files have arrived\n")
   let tell (line : String) : IO Unit := say s!"gpu-boot: {line}"
   let m := { m with tried := true }
   let before ← Efi.millis
   try
-    let running ← start m.card { fmc, loader, image, imageBytes, signature } m.seat tell
+    let running ← start m.card { fmc, loader, image, imageBytes, signature, signatureConfidential } m.seat tell
     let mut told := s!"the firmware is up; it calls the card: {running.name}\nthe card says it has {running.memory >>> 20} MiB\n"
     for (first, last) in running.regions do
       told := told ++ s!"usable memory from {hex first.toNat 12} to {hex last.toNat 12}: {(last - first + 1) >>> 20} MiB\n"
@@ -142,7 +146,7 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
         feed { m with loader := some loader } {} rest (said ++ s!"boot loader: {loader.image.size} bytes\n")
       else
         let m ← settle m u.want
-        let bytes := match m.image with | some (_, n, _) => n | none => 0
+        let bytes := match m.image with | some (_, n, _, _) => n | none => 0
         feed m {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}\n")
     catch e => return (m, none, said ++ s!"refused: {words e}\n")
 
