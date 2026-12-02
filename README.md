@@ -88,10 +88,12 @@ files as the guest does, with no card.
 | `Uniml/Model/` | Qwen3-0.6B as a queue of compute jobs: where each array lives and what each job is given. `QwenPrograms.lean` is written by a script |
 | `Uniml/Text/` | Qwen's tokenizer: text cut into pieces, byte pairs joined, ids back to text. `Classes.lean` is written by a script |
 | `Uniml/Sha256*.lean` | SHA-256, copied from the unikernel's TLS client, and a form of it for bytes that arrive in pieces |
-| `GpuProbe.lean`, `FirmwareCheck.lean`, `ModelCheck.lean` | The probe, the check of the file reading, and checks that need no card |
+| `Uniml/Proof.lean` | What an answer asked for with proof carries, and what a report of it is over |
+| `Uniml/Crypto/` | What the card's confidential mode will need: AES-256 in Galois/Counter Mode, HKDF over SHA-384, the exchange on P-384. Not used by an image yet |
+| `GpuProbe.lean`, `FirmwareCheck.lean`, `ModelCheck.lean`, `CryptoCheck.lean` | The probe, the check of the file reading, and checks that need no card |
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |
-| `scripts/` | Building the image, running it with a card passed through, sending it the firmware and weights, packing a tokenizer, writing the Unicode tables |
+| `scripts/` | Building the image, running it with a card passed through, sending it the firmware and weights, checking an answer that came with proof, packing a tokenizer, writing the Unicode tables |
 | `trial/` | From the measurements in `TODO.md`, run in ordinary Linux guests: scripts, a small Vulkan test, and a two-line patch that makes Mesa's open driver work on this card |
 
 ## Licence
