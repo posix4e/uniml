@@ -5,7 +5,8 @@ A runner owns two megabytes of memory shared with the card, mapped into its chan
 room for programs, for the description and table of arrays of each queued job, for the list of
 commands that launches them, and for the mark the card writes when the engine is idle again. Jobs
 are queued with `add` and sent with `go`, which returns when the mark has been written. Jobs sent
-together run in the order they were added.
+together run in the order they were added. A queue can also be kept and sent again and again
+(`again`), which is how a model's fixed sequence of jobs is run for each token.
 -/
 import Uniml.Gpu.Compute
 
@@ -27,6 +28,8 @@ structure Runner where
   mark : UInt32 := 0
   /-- The compute engine has been bound on the channel. -/
   bound : Bool := false
+  /-- How many of the queued commands come before the first launch. -/
+  lead : Nat := 0
 
 namespace Runner
 
@@ -60,13 +63,12 @@ def load (r : Runner) (p : Program) : Job (Runner × UInt64) := do
   Hw.store (r.room + at_.toUInt64) bytes
   return ({ r with programs := at_ + bytes.size }, r.base + at_.toUInt64)
 
-/-- Sends what is queued and waits until the engine is idle again. -/
-def go (r : Runner) (ms : Nat := 20000) : Job Runner := do
-  if r.queued.isEmpty then return r
+/-- Sends a list of commands and waits until the engine is idle again. -/
+def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) : Job Runner := do
   let mark := r.mark + 1
   let done := r.base + markAt
   -- Last in the list: when the engine has nothing left to do, write the mark.
-  let list := r.queued ++ #[commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
+  let list := commands_ ++ #[commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
   if list.size * 4 > 0x20000 then refuse "too many commands queued"
   Hw.store (r.room + listAt) (list.foldl push32 ByteArray.empty)
   let channel ← r.channel.run r.engine (r.base + listAt) list.size
@@ -80,8 +82,25 @@ def go (r : Runner) (ms : Nat := 20000) : Job Runner := do
     let mut noted := ""
     for register in [0x00b83080, 0x00b83084, 0x00b83088, 0x00b8308c, 0x00b83090, 0x00b83094] do
       noted := noted ++ " " ++ hex (← card.read register).toNat 8
-    refuse s!"the card did not finish {r.jobs} jobs in {ms} ms; its note of a fault reads{noted}"
-  return { r with channel, queued := #[], jobs := 0, mark }
+    refuse s!"the card did not finish {jobs} jobs in {ms} ms; its note of a fault reads{noted}"
+  return { r with channel, mark }
+
+/-- Sends what is queued, waits until the engine is idle again, and empties the queue. -/
+def go (r : Runner) (ms : Nat := 20000) : Job Runner := do
+  if r.queued.isEmpty then return r
+  let r ← r.send r.queued r.jobs ms
+  return { r with queued := #[], jobs := 0, lead := 0 }
+
+/-- Sends the first `jobs` of what is queued and keeps all of it queued, to be sent again: for a
+sequence of jobs that is run over and over, with only what is in the arrays changing. -/
+def again (r : Runner) (jobs : Nat) (ms : Nat := 20000) : Job Runner := do
+  if jobs == 0 || jobs > r.jobs then refuse "asked to send jobs that are not queued"
+  r.send (if jobs == r.jobs then r.queued else r.queued.extract 0 (r.lead + computeLaunchWords * jobs)) jobs ms
+
+/-- Changes how many groups of threads a queued job runs in. -/
+def resize (r : Runner) (job groups : Nat) : Job Unit := do
+  if job ≥ r.jobs then refuse "asked to change a job that is not queued"
+  Hw.store32 (r.room + slotsAt + job.toUInt64 * slotBytes + 128) groups.toUInt32
 
 /-- Queues one job: the program at `code`, in `groups` groups of threads, over the arrays given (each
 an address in the channel's space and a length in bytes), in the order the program names them. -/
@@ -96,10 +115,8 @@ def add (r : Runner) (p : Program) (code : UInt64) (groups : Nat) (arrays : Arra
   Hw.store (r.room + slot + 0x200) names
   Hw.store (r.room + slot) (describe p code groups #[(r.base + numbersAt, 0x800), (r.base + slot + 0x200, 16 * mostArrays)])
   let ready := if r.bound then #[] else computeReady
-  -- The card remembers a table by where it is, as it does a program, and the places for tables are
-  -- used again from one sending to the next. So each sending starts by having it forget them.
-  let forget := if r.jobs == 0 then computeForget else #[]
-  return { r with queued := r.queued ++ ready ++ forget ++ computeLaunch (r.base + slot), jobs := r.jobs + 1, bound := true }
+  let lead := if r.jobs == 0 then ready.size else r.lead
+  return { r with queued := r.queued ++ ready ++ computeLaunch (r.base + slot), jobs := r.jobs + 1, bound := true, lead }
 
 end Runner
 

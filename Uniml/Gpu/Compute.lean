@@ -44,6 +44,7 @@ def describe (p : Program) (code : UInt64) (groups : Nat) (tables : Array (UInt6
   q := setBits q 1168 1183 1
   q := setBits q 1184 1199 1
   q := setBits q 1200 1208 p.registers.toUInt64
+  q := setBits q 1211 1215 p.barriers.toUInt64
   q := setBits q 1216 1247 (code &&& 0xffffffff)
   q := setBits q 1248 1272 (code >>> 32)
   for i in [0:tables.size] do
@@ -70,14 +71,20 @@ def computeReady : Array UInt32 :=
     commands computeSlot 0x07b0 2, 0, 0xff000000]
 
 /-- The command that has the engine forget what it remembers of memory: the tables of constants, and
-what its threads have read. It keeps both by address, and memory we have changed since is otherwise
-read, here and there, as it was. -/
+what its threads have read. It keeps both by address. Without this a job reads, here and there,
+what was at an address before the guest or an earlier job changed it. Mesa's driver sends the same
+at every barrier between two jobs. -/
 def computeForget : Array UInt32 := #[commands computeSlot 0x1698 1, 0x1010]
 
-/-- The commands that launch the job described at `description`, a multiple of 256. -/
+/-- The commands that launch the job described at `description`, a multiple of 256, after having the
+engine forget what it remembers. -/
 def computeLaunch (description : UInt64) : Array UInt32 :=
+  computeForget ++
   #[command computeSlot 0x0298 0,
     commands computeSlot 0x02b4 1, (description >>> 8).toUInt32,
     command computeSlot 0x02c0 3]
+
+/-- How many words `computeLaunch` is. -/
+def computeLaunchWords : Nat := 6
 
 end Uniml.Gpu

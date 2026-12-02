@@ -15,5 +15,8 @@ structure Program where
   registers : Nat
   /-- Threads to a group. -/
   group : Nat
+  /-- How many of the card's branch registers it uses, for where threads that took different ways
+  meet again. A job that says too few goes wrong without a fault. -/
+  barriers : Nat := 0
 
 end Uniml.Gpu

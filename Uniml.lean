@@ -6,3 +6,4 @@ import Uniml.Gpu.Programs
 import Uniml.Gpu.Runner
 import Uniml.Sha256Stream
 import Uniml.Text.Tokens
+import Uniml.Model.Qwen

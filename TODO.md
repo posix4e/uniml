@@ -37,6 +37,27 @@ All on 2026-12-02.
   microseconds each, about 18 of which are the two register writes that go by way of the host. One
   run. One thing learnt on the way: the card remembers a program by its address, and a second
   program written over the first at the same address ran as the first.
+- **Qwen3-0.6B answers from the unikernel, in a trust domain, with the reference's ids.** 2026-12-02,
+  same machine, card in its ordinary mode: not private. No Linux and no NVIDIA software in the guest.
+  `gpu-boot` is sent the firmware, the weights (1,192,431,616 bytes, flattened by
+  `trial/qwen/flatten.py`; in card memory in 17 s, SHA-256 `dd0a6884...a60e` as the script printed
+  it, read back the same) and the packed tokenizer, then a prompt. `Uniml/Model/Qwen.lean` queues 427
+  compute jobs for a token once and sends the queue again for each token; the guest writes the
+  position and reads back one number, the token the card picked. The eleven programs are in
+  `Uniml/Model/QwenPrograms.lean`, compiled by Mesa from `trial/qwen/*.comp`.
+  The reference prompt's 23 ids in, 128 out with the end tokens never picked, as the reference was
+  made: **all 128 are PyTorch's in 32-bit floats**, and the first 66 are the bf16 reference's
+  (`trial/ref-0.6B.json`), which is also where PyTorch in 32-bit floats leaves the bf16 list. Three runs,
+  the same ids. Asked in text "Explain in three sentences why the sky is blue.", it answered in
+  three sentences about scattering; the text goes through the Lean tokenizer both ways.
+  Speed: about 100 tokens a second generated (98 to 101 in three runs), 110 for a prompt of 23. The
+  same programs driven from Linux through Mesa gave 164. llama.cpp on this model on this card gave
+  633 with CUDA and 311 over Mesa (tables below). So this is a sixth of CUDA, and slow for now:
+  427 small jobs a token, one thread group doing little in most of them.
+  Two things were wrong on the way, neither with a fault. A program with branches that threads of a
+  group take differently needs the job description to say how many branch registers it uses, and
+  ours said none. And the engine has to be told to forget what it has read before each job that
+  reads what another wrote; Mesa does that at every barrier.
 - **Qwen's tokenizer in Lean gives the reference's ids.** 2026-12-02, as an ordinary process
   (`lake exe model-check tokens.bin reference.txt`), not yet in the guest. `Uniml/Text/` cuts text as
   the model's `tokenizer.json` says (its pattern written out by hand; there is no regular expression
@@ -235,11 +256,14 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
 - A program that needs memory of its own (a stack, or memory a thread group shares), or reads
   anything but two arrays. The three that ran need neither.
-- A job that reads from card memory what an earlier job in the same sending wrote there. A forward
-  pass is a chain of those, and what the card's threads remember (above) makes it a thing to test,
-  not to assume.
-- A model's real weights sent this way, and more than 64 MiB.
-- The tokenizer in the guest, and on texts chosen to break it. The 76 were written by hand. Unicode
+- Qwen from the unikernel on anything but two short prompts: a long context (the caches have room
+  for 1,024 positions; 150 were used), a second prompt after a first on the same start beyond the
+  one pair run, many prompts.
+- Each stage's numbers from the unikernel against PyTorch's. Only the ids were compared. Stage by
+  stage was done on Linux with the same encodings (`trial/qwen/README.md`).
+- A bf16 run of our own, to see whether it follows the bf16 reference past the 66th id.
+- The answer or the weights' hash in a quote, or any of it over a sealed connection.
+- The tokenizer on texts chosen to break it. The 76 were written by hand. Unicode
   here is 16.0; the reference's regular expression library may be on another version, and a letter
   new in one of them would be cut differently.
 - A channel taken down again, a second channel, or anything going wrong on a channel: a bad
@@ -256,10 +280,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 1. Find the uniform-register instruction the card rejects, and why some matrix-unit results are
    wrong. Neither blocks the next steps.
-2. Qwen from Lean, in ordinary mode and stated as not private. Test: the reference token ids. In
-   pieces: weights sent over TCP into card memory, hashed on the way; large pages in our tables; the
-   ten to fifteen programs a forward pass needs, each checked against a reference on its own; the
-   tokenizer.
+2. Qwen from Lean in ordinary mode, made honest and quick: the weights' and tokenizer's hashes and
+   the answer in a quote, over the sealed path the unikernel has; then speed (one job for several
+   steps where the 4 microseconds a job costs is most of it, large pages, wider loads), a model worth
+   using, and a long context. Test: the reference ids still, and tokens a second against Mesa's 164.
 3. Confidential mode from Lean: the start with the other signature, the handshake, the card's
    attestation checked, one encrypted request, then a program launched. If the last cannot be made to
    work we say so and stop there.

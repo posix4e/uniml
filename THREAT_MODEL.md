@@ -33,11 +33,12 @@ domain holds here, with these additions.
 - **Nothing sent to a card in its ordinary mode is private.** That will be so for prompts, weights and
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
-- **Weights are not in the image. Their hash is worked out in the guest.** Whoever can reach the
-  port can send weights, once. The guest does not trust the sender: it hashes the bytes as they arrive
-  and says the hash. Nothing yet compares that hash with one the image expects, and it is not yet in a
-  quote; until it is, a reader of the output knows which weights ran only by taking the guest's word
-  over a connection that is not sealed. The check that reads them back from card memory shows the way
+- **Weights are not in the image. Their hash is.** Whoever can reach the port can send weights,
+  once. The guest does not trust the sender: it hashes the bytes as they arrive, and the model runs
+  only if the hash is the one in `Uniml/Model/Qwen.lean`, and the tokenizer's file likewise. So the
+  image's measurement says which weights and which vocabulary can run. No quote is made yet, and the
+  connection is not sealed: until both, a reader of an answer has only the guest's word that it came
+  from this image. The check that reads them back from card memory shows the way
   there loses nothing. It does not show the card keeps them: card memory is the card's.
 - **The tokenizer's vocabulary is a file, like the weights.** Text is cut by Lean in the image, with
   Unicode tables that `scripts/unicode-classes` wrote. Which bytes join into which id comes from a
@@ -60,6 +61,9 @@ domain holds here, with these additions.
   the first of them, and that one which checks the rest. So the sender is not trusted, and neither
   is the firmware by the guest: it runs on the card, not in the guest, and what it writes into the
   shared queues is read as untrusted bytes, lengths checked. The quote does not cover the firmware.
+- **Anyone who can reach the port can ask the model anything, and can use it up.** There is no
+  check of who is asking, no limit on how much, and one question is answered at a time. A question
+  can ask for at most the 1,024 positions the caches hold.
 - **Anyone who can reach the port can start the card, set up a channel and send weights, once each.** There is no check of who is asking.
   This is a trial program. It is never in an image that serves anything.
 - **The guest tells the firmware where the card is.** The addresses of the card's windows and its

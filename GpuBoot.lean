@@ -2,6 +2,8 @@ import Uniml.Gpu.Start
 import Uniml.Gpu.Runner
 import Uniml.Gpu.Programs
 import Uniml.Sha256Stream
+import Uniml.Model.Qwen
+import Uniml.Text.Tokens
 import Kernel.Net.Serve
 import Platform
 
@@ -26,6 +28,7 @@ serves anything. -/
 
 open Kernel
 open Uniml.Gpu
+open Uniml.Model (Qwen)
 
 def say (line : String) : IO Unit := Platform.write (line ++ "\n").toUTF8
 
@@ -66,6 +69,9 @@ structure Machine where
   loading : Option Loading := none
   /-- The weights in card memory: how many bytes, and their hash. -/
   weights : Option (Nat × ByteArray) := none
+  /-- The tokenizer's vocabulary, as it was sent, and its hash. -/
+  tokens : Option (Uniml.Text.Tokens × ByteArray) := none
+  model : Option Qwen := none
 
 /-- What one connection is in the middle of. -/
 structure Upload where
@@ -341,6 +347,97 @@ def weightsEnd (m : Machine) (l : Loading) : IO (Machine × String) := do
   say s!"gpu-boot: {told}"
   return ({ m with loading := none, weights := if same then some (l.bytes, hash) else none }, told)
 
+/-- Where the model's arrays are in the channel's address space. -/
+def modelAt : UInt64 := 0x3000000000
+
+/-- The model, set up on first use from the weights in card memory. -/
+def modelReady (m : Machine) : IO (Machine × Qwen) := do
+  if let some model := m.model then return (m, model)
+  let some (bytes, hash) := m.weights | fail "no weights have been sent"
+  if bytes != Qwen.weightsBytes || hexOf hash != Qwen.weightsHash then
+    fail "the weights in card memory are not the Qwen3-0.6B file this image knows"
+  let before ← Efi.millis
+  let (m, model) ← m.work fun runner => do
+    let runner ← runner.go
+    Qwen.fresh runner weightsAt modelAt
+  say s!"gpu-boot: the model set up in {(← Efi.millis) - before} ms: {model.all} jobs for a token"
+  return ({ m with model := some model }, model)
+
+/-- Runs the model: `prompt` in, up to `count` tokens out. With `through`, the end tokens are never
+picked and exactly `count` come out, which is how the reference ids were made. Returns the tokens and
+two times in milliseconds: for the prompt with the first token picked, and for the rest. -/
+def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool) :
+    IO (Machine × Array UInt32 × UInt64 × UInt64) := do
+  let (m, model) ← modelReady m
+  if prompt.size + count > model.most then fail s!"more than the {model.most} positions there is room for"
+  let model := { model with position := 0 }
+  let never : UInt32 := if through then Qwen.endOfTurn else 0xffffffff
+  let never2 : UInt32 := if through then Qwen.endOfText else 0xffffffff
+  Hw.store32 (model.shared + 16 * 452 + 4) never
+  Hw.store32 (model.shared + 16 * 452 + 8) never2
+  let stop (id : UInt32) : Bool := !through && (id == Qwen.endOfTurn || id == Qwen.endOfText)
+  let before ← Efi.millis
+  let (m, (model, first)) ← m.work fun runner => do
+    let (runner, model, out) ← model.answer runner prompt 1 stop
+    return (runner, (model, out))
+  let middle ← Efi.millis
+  let mut out := first
+  let mut m := m
+  let mut model := model
+  if first.size == 1 && count > 1 then
+    let (m', (model', more)) ← m.work fun runner => do
+      let mut runner := runner
+      let mut model := model
+      let mut more : Array UInt32 := #[]
+      for _ in [1:count] do
+        let (r, md, picked) ← model.step runner none true
+        runner := r
+        model := md
+        if stop picked then break
+        more := more.push picked
+      return (runner, (model, more))
+    m := m'
+    model := model'
+    out := out ++ more
+  let after ← Efi.millis
+  return ({ m with model := some model }, out, middle - before, after - middle)
+
+/-- How fast, in words. -/
+def pace (prompt made : Nat) (first rest : UInt64) : String :=
+  let perSecond (n : Nat) (ms : UInt64) : String := if ms == 0 then "too fast to time" else s!"{n * 1000 / ms.toNat} tokens a second"
+  s!"{prompt} tokens in and the first out in {first} ms ({perSecond prompt first}); {made - min made 1} more in {rest} ms ({perSecond (made - min made 1) rest})"
+
+/-- A request with token ids in it: how many new tokens, whether to go through the end tokens, then
+the prompt's ids, all 32-bit numbers, least significant byte first. Answered with the new ids. -/
+def askIds (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  if body.size < 12 || body.size % 4 != 0 then fail "a request for ids that is not whole numbers"
+  let count := (get32 body 0).toNat
+  let through := get32 body 4 != 0
+  let prompt := (Array.range (body.size / 4 - 2)).map fun i => get32 body (8 + 4 * i)
+  let (m, out, first, rest) ← generate m prompt count through
+  let ids := " ".intercalate (out.toList.map fun id => toString id.toNat)
+  return (m, s!"ids: {ids}\n{pace prompt.size out.size first rest}\n")
+
+/-- A request with a question in it: how many new tokens at most (a 32-bit number), then text. The
+text goes in as a user's turn in the model's chat form, with thinking off, and can not itself hold
+the form's control words. Answered with the model's text. -/
+def askText (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  if body.size < 5 then fail "a question with nothing in it"
+  let some (tokens, hash) := m.tokens | fail "no tokenizer has been sent"
+  if hexOf hash != Qwen.tokensHash then fail "the tokenizer that was sent is not the one this image knows"
+  let count := (get32 body 0).toNat
+  let plain (text : String) (out : Array UInt32) : IO (Array UInt32) :=
+    IO.ofExcept (tokens.plainIds text.toUTF8 out)
+  let mut prompt ← IO.ofExcept (tokens.plainIds ("user\n".toUTF8 ++ body.extract 4 body.size) #[Qwen.startOfTurn])
+  prompt ← plain "\n" (prompt.push Qwen.endOfTurn)
+  prompt ← plain "assistant\n" (prompt.push Qwen.startOfTurn)
+  prompt ← plain "\n\n" (prompt.push 151667)
+  prompt ← plain "\n\n" (prompt.push 151668)
+  let (m, out, first, rest) ← generate m prompt count false
+  let answer := tokens.text out
+  let shown := (List.range answer.size).foldl (fun t i => t.push (Char.ofNat (answer[i]!).toNat)) ""
+  return (m, s!"{shown}\n--\n{pace prompt.size out.size first rest}\n")
+
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
   if u.head.size < 5 then
@@ -360,6 +457,8 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       let (m, told) ← tryChannel m
       return ← feed m {} rest (said ++ told)
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
+    if kind == 't'.toUInt8 && want > 0 && want ≤ 16 <<< 20 then return ← feed m u rest said
+    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then return ← feed m u rest said
     if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
       try
         let m ← weightsBegin m want
@@ -397,6 +496,17 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       else if u.kind == 'b'.toUInt8 then
         let loader ← IO.ofExcept (Loader.parse u.held)
         feed { m with loader := some loader } {} rest (said ++ s!"boot loader: {loader.image.size} bytes\n")
+      else if u.kind == 't'.toUInt8 then
+        let tokens ← IO.ofExcept (Uniml.Text.Tokens.read u.held)
+        let hash := Uniml.Sha256.hash u.held
+        feed { m with tokens := some (tokens, hash) } {} rest
+          (said ++ s!"tokenizer: {tokens.count} ids, {tokens.joins} joins, SHA-256 {hexOf hash}\n")
+      else if u.kind == 'i'.toUInt8 then
+        let (after, told) ← askIds m u.held
+        feed after {} rest (said ++ told)
+      else if u.kind == 'p'.toUInt8 then
+        let (after, told) ← askText m u.held
+        feed after {} rest (said ++ told)
       else
         let settled ← settle m u.want
         let bytes := match settled.image with | some (_, n, _, _) => n | none => 0

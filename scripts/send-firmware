@@ -8,8 +8,9 @@ nvidia/ga102/gsp, packed with zstd or not. The version defaults to 570.144, the 
 127.0.0.1:5035, where scripts/run-gpu forwards the guest's port 5005.
 
 What is sent: a letter (f first-stage image, b boot loader, g the firmware proper, s start, c set
-up a channel and try it, w a model's weights from the file UNIML_WEIGHTS names), four bytes of
-length, the bytes. What comes back is text, printed as it arrives. The files are NVIDIA's
+up a channel and try it, w a model's weights from the file UNIML_WEIGHTS names, t a packed tokenizer
+from the file UNIML_TOKENS names, i token ids from UNIML_IDS, p a question from UNIML_ASK), four bytes
+of length, the bytes. What comes back is text, printed as it arrives. The files are NVIDIA's
 and signed; the card checks them. Nothing here does.
 """
 import os
@@ -51,6 +52,21 @@ def main():
             with open(weights, "rb") as f:
                 while piece := f.read(1 << 20):
                     s.sendall(piece)
+        tokens = os.environ.get("UNIML_TOKENS")
+        if tokens:
+            # A tokenizer packed by scripts/pack-tokenizer.
+            body = open(tokens, "rb").read()
+            s.sendall(b"t" + len(body).to_bytes(4, "big") + body)
+        ids = os.environ.get("UNIML_IDS")
+        if ids:
+            # "count through id id id ...": that many new tokens after the prompt with these ids;
+            # through is 1 to go on through the model's end tokens, 0 to stop at one.
+            body = b"".join(int(n).to_bytes(4, "little") for n in ids.split())
+            s.sendall(b"i" + len(body).to_bytes(4, "big") + body)
+        ask = os.environ.get("UNIML_ASK")
+        if ask:
+            body = int(os.environ.get("UNIML_NEW", "200")).to_bytes(4, "little") + ask.encode("utf-8")
+            s.sendall(b"p" + len(body).to_bytes(4, "big") + body)
         s.shutdown(socket.SHUT_WR)
         while True:
             said = s.recv(65536)

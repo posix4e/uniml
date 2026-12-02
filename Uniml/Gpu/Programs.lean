@@ -1,7 +1,7 @@
 /-
 Programs for the card's compute engine, as Mesa's compiler (NAK) encoded them.
 
-Written by `trial/nak-lean.py` from what `trial/nak-words.sh` printed. Not to be edited by hand.
+Written by `trial/nak-lean.py` from what `nak-words.sh` printed. Not to be edited by hand.
 The compiler: Mesa at c9fd3120489a590314d2d15469622edcd15ba9be with `trial/mesa-hopper.patch`, run with
 `NAK_DEBUG=nougpr`. Each program is a Vulkan compute shader with 64 threads to a group, a
 read-only array of floats `a` at binding 0 and a write-only one `b` at binding 1.
@@ -9,6 +9,8 @@ read-only array of floats `a` at binding 0 and a write-only one `b` at binding 1
 import Uniml.Gpu.Program
 
 namespace Uniml.Gpu.Programs
+
+open Uniml.Gpu
 
 /--
 ```
@@ -22,6 +24,7 @@ void main() {
 def copy : Program where
   registers := 24
   group := 64
+  barriers := 0
   words := #[
     0x00007919, 0x00000000, 0x00002500, 0x000e0a00, 0x00017919, 0x00000000, 0x00002100, 0x000e4200,
     0x00007a10, 0x00000000, 0x07ffe0ff, 0x001fcc00, 0x00007211, 0x00000001, 0x000e30ff, 0x002fcc00,
@@ -43,6 +46,7 @@ void main() {
 def twicePlusOne : Program where
   registers := 24
   group := 64
+  barriers := 0
   words := #[
     0x00007919, 0x00000000, 0x00002500, 0x000e0a00, 0x00017919, 0x00000000, 0x00002100, 0x000e4200,
     0x00007a10, 0x00000000, 0x07ffe0ff, 0x001fcc00, 0x00007211, 0x00000001, 0x000e30ff, 0x002fcc00,
@@ -65,6 +69,7 @@ void main() {
 def sumOfEight : Program where
   registers := 24
   group := 64
+  barriers := 0
   words := #[
     0x00007919, 0x00000000, 0x00002500, 0x000e0200, 0x00017919, 0x00000000, 0x00002100, 0x000e4200,
     0x00027a02, 0x00400200, 0x00000f00, 0x000fcc00, 0xff027819, 0x00000002, 0x00011e02, 0x000fcc00,

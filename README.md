@@ -72,7 +72,8 @@ files as the guest does, with no card.
 | --- | --- |
 | `Uniml/HwSecond.lean` | A second claimed device, added to the unikernel's way to hardware |
 | `Uniml/Gpu/` | The card's driver, as far as it goes: reading the firmware files, the card's security processor, the firmware's message queues, the start, requests to the running firmware, card memory, page tables, a channel, a compute job, jobs queued and sent together, and the compiled programs (`Programs.lean`, written by a script) |
-| `GpuBoot.lean` | Starts the card's firmware from files sent over TCP, then sets up a channel, has the compute engine write to shared memory, runs three compiled programs and checks every answer, and takes a file of weights into card memory, hashing it |
+| `GpuBoot.lean` | Starts the card's firmware from files sent over TCP, then sets up a channel, has the compute engine write to shared memory, runs three compiled programs and checks every answer, takes a file of weights into card memory, hashing it, and answers prompts with Qwen3-0.6B |
+| `Uniml/Model/` | Qwen3-0.6B as a queue of compute jobs: where each array lives and what each job is given. `QwenPrograms.lean` is written by a script |
 | `Uniml/Text/` | Qwen's tokenizer: text cut into pieces, byte pairs joined, ids back to text. `Classes.lean` is written by a script |
 | `Uniml/Sha256*.lean` | SHA-256, copied from the unikernel's TLS client, and a form of it for bytes that arrive in pieces |
 | `GpuProbe.lean`, `FirmwareCheck.lean`, `ModelCheck.lean` | The probe, the check of the file reading, and checks that need no card |
