@@ -1,8 +1,8 @@
 /-
 Qwen3-0.6B on the card: one token in, the next token out, as a fixed sequence of compute jobs.
 
-The arithmetic is eleven small programs (`QwenPrograms.lean`; their sources, what each does and how
-they were checked are in `trial/qwen/`). What is here is the part that decides nothing about numbers:
+The arithmetic is thirteen small programs (`QwenPrograms.lean`; their sources, what each does and how
+they were checked are in `trial/qwen-fast/`). What is here is the part that decides nothing about numbers:
 where each array lives, which arrays each job is given, and in what order the jobs run. For a token
 the guest writes the position (and, for a prompt token, the token) into card memory, sends the
 same queue of jobs again, and reads one whole number back: the token the card picked. The guest does
@@ -52,35 +52,54 @@ def turns : Array UInt32 := #[
   0x00005470, 0x0000440b, 0x000036d5, 0x00002c30, 0x0000239b, 0x00001cb2, 0x0000171f, 0x000012a2,
   0x00000f04, 0x00000c1a, 0x000009c0, 0x000007dc, 0x00000655, 0x0000051a, 0x0000041d, 0x00000350]
 
-/-- Rows of the table of parameters: four numbers for each job that takes any. -/
-def rows : Nat := 454
+/-- One token's jobs: one to take the token in, twelve for each layer, five to pick the next. -/
+def layerJobs : Nat := 12
+def bodyJobs : Nat := 1 + layerJobs * layers
+def allJobs : Nat := bodyJobs + 5
 
-/-- The table of parameters, for caches with room for `most` positions. A job is given one row. What
-the numbers of a row mean is the job's program's business (`trial/qwen/README.md`). -/
+/-- A row of the table of parameters is eight numbers, and every job has a row: job `j`'s is row `j`. -/
+def rowBytes : Nat := 32
+
+/-- The job that picks the best of each 64 logits. Its row names the tokens never to pick. -/
+def pickJob : Nat := bodyJobs + 2
+
+/-- 1 / 1024 as the bits of a 32-bit float: the one number in the table that is not whole. The
+programs that end a norm multiply by it, so that they need not be told the hidden size apart. -/
+def overHidden : Nat := 0x3a800000
+
+/-- The table of parameters, for caches with room for `most` positions. What the numbers of a row
+mean is the job's program's business (`trial/qwen-fast/README.md`, "One token"). -/
 def parameters (most : Nat) (never : UInt32 × UInt32) : ByteArray := Id.run do
-  let mut p := zeros (16 * rows)
-  let row (p : ByteArray) (r : Nat) (a b c : Nat) : ByteArray :=
-    set32 (set32 (set32 p (16 * r) a.toUInt32) (16 * r + 4) b.toUInt32) (16 * r + 8) c.toUInt32
+  let mut p := zeros (rowBytes * allJobs)
+  let row (p : ByteArray) (r : Nat) (numbers : List Nat) : ByteArray := Id.run do
+    let mut p := p
+    let mut at_ := rowBytes * r
+    for n in numbers do
+      p := set32 p at_ n.toUInt32
+      at_ := at_ + 4
+    return p
+  p := row p 0 [layerAt 0, 1024]
   for l in [0:layers] do
     let w := layerAt l
     let c := l * most * 1024
-    p := row p (16 * l + 1) w 0 0
-    p := row p (16 * l + 2) (w + 1024) 512 4096
-    p := row p (16 * l + 3) 4096 0 0
-    p := row p (16 * l + 4) (w + 3146752) (w + 3147776) c
-    p := row p (16 * l + 5) c 0 0
-    p := row p (16 * l + 6) c 0 0
-    p := row p (16 * l + 7) (w + 2098176) 1024 1024
-    p := row p (16 * l + 8) 1024 1 0
-    p := row p (16 * l + 10) (w + 3148800) 0 0
-    p := row p (16 * l + 11) (w + 3149824) 512 6144
-    p := row p (16 * l + 13) (w + 6295552) 1536 1024
-    p := row p (16 * l + 14) 1024 1 0
-  p := row p 449 finalNormAt 0 0
-  p := row p 450 0 512 vocabulary
-  p := row p 451 vocabulary 0 0
-  p := row p 452 vocabulary never.1.toNat never.2.toNat
-  p := row p 453 594 0 0
+    let j := 1 + layerJobs * l
+    p := row p j [w + 1024, 4096, 8]
+    p := row p (j + 1) [3072, c, most, overHidden]
+    p := row p (j + 2) [w + 3146752, w + 3147776, c, 2048, 1024]
+    p := row p (j + 3) [c, most, 1024, 4, 1]
+    p := row p (j + 4) [c, most, 1]
+    p := row p (j + 6) [w + 2098176, 1024]
+    p := row p (j + 7) [w + 3148800]
+    p := row p (j + 8) [w + 3149824, 6144, 8]
+    p := row p (j + 9) [3072, 0, 0, overHidden]
+    p := row p (j + 10) [w + 6295552, 1024]
+    -- The norm that comes next: the next layer's first, or after the last layer the final one.
+    p := row p (j + 11) [if l + 1 < layers then layerAt (l + 1) else finalNormAt]
+  p := row p bodyJobs [0, vocabulary, 8]
+  p := row p (bodyJobs + 1) [vocabulary, 0, 0, overHidden]
+  p := row p pickJob [vocabulary, never.1.toNat, never.2.toNat]
+  p := row p (bodyJobs + 3) [2432, 64]
+  p := row p (bodyJobs + 4) [64, 1]
   return p
 
 end Qwen
@@ -128,18 +147,23 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
     return (card, va, bytes)
   let (small, smallAt, _) ← large 0x200000 at_
   let within (offset bytes : Nat) : UInt64 × Nat := (smallAt + offset.toUInt64, bytes)
+  -- Every array starts on a boundary of 16 bytes and is a multiple of 16 bytes long: the programs
+  -- load four numbers at a time.
   let x := within 0x00000 4096
-  let ss := within 0x10000 256
-  let xn := within 0x20000 4096
-  let qkv := within 0x30000 16384
+  let ss := within 0x10000 128
+  let xg := within 0x20000 4096
+  let qkv := within 0x30000 12288
   let q := within 0x40000 8192
   let att := within 0x50000 8192
   let h := within 0x60000 12288
-  let bv := within 0x70000 2560
-  let bi := within 0x80000 2560
+  let bv := within 0x70000 9728
+  let bi := within 0x80000 9728
   let s := within 0x90000 (most * 16 * 4)
+  let bv2 := within 0xc0000 256
+  let bi2 := within 0xc8000 256
   let logits := within 0x100000 (vocabulary * 4)
-  let (_, partAt, partBytes) ← large (32 * vocabulary * 4) (at_ + 0x10000000)
+  let mx := within 0x1a0000 (2048 * 8 * 16)
+  let (_, partAt, partBytes) ← large (16 * vocabulary * 4) (at_ + 0x10000000)
   let (_, kcAt, cacheBytes) ← large (28 * most * 1024 * 4) (at_ + 0x20000000)
   let (_, vcAt, _) ← large (28 * most * 1024 * 4) (at_ + 0x30000000)
   let part := (partAt, partBytes)
@@ -155,56 +179,59 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
   let w := (weights, weightsBytes)
   let g := (smallAt + turnsAt, 320)
   let t := (smallAt + tokenAt, 16)
-  let p (r : Nat) : UInt64 × Nat := (smallAt + parametersAt + (16 * r).toUInt64, 16)
-  let names := #["embed", "sumsq", "rmsnorm", "matvec", "sum_parts", "silu_mul", "qk_rope", "att_scores",
-    "att_mix", "argmax1", "argmax2"]
+  let names := #["embed", "matvec_n", "matvec_o", "matvec_d", "sum_norm", "qk_rope", "att_scores", "att_mix",
+    "att_join", "x_add", "silu", "amax1", "amax2"]
   -- The programs, each at a place of its own for good.
   let mut r := runner
   let mut codes : Array UInt64 := #[]
-  for program in [QwenPrograms.embed, QwenPrograms.sumsq, QwenPrograms.rmsnorm, QwenPrograms.matvec,
-      QwenPrograms.sumParts, QwenPrograms.siluMul, QwenPrograms.qkRope, QwenPrograms.attScores,
-      QwenPrograms.attMix, QwenPrograms.argmax1, QwenPrograms.argmax2] do
+  for program in [QwenPrograms.embed, QwenPrograms.matvecN, QwenPrograms.matvecO, QwenPrograms.matvecD,
+      QwenPrograms.sumNorm, QwenPrograms.qkRope, QwenPrograms.attScores, QwenPrograms.attMix,
+      QwenPrograms.attJoin, QwenPrograms.xAdd, QwenPrograms.silu, QwenPrograms.amax1, QwenPrograms.amax2] do
     let (r', code) ← r.load program
     r := r'
     codes := codes.push code
   let embed := (QwenPrograms.embed, codes[0]!)
-  let sumsq := (QwenPrograms.sumsq, codes[1]!)
-  let rmsnorm := (QwenPrograms.rmsnorm, codes[2]!)
-  let matvec := (QwenPrograms.matvec, codes[3]!)
-  let sumParts := (QwenPrograms.sumParts, codes[4]!)
-  let siluMul := (QwenPrograms.siluMul, codes[5]!)
-  let qkRope := (QwenPrograms.qkRope, codes[6]!)
-  let attScores := (QwenPrograms.attScores, codes[7]!)
-  let attMix := (QwenPrograms.attMix, codes[8]!)
-  let argmax1 := (QwenPrograms.argmax1, codes[9]!)
-  let argmax2 := (QwenPrograms.argmax2, codes[10]!)
-  -- One token's jobs, in the order they must run: each reads what the one before it wrote.
-  let mut jobs : Array ((Program × UInt64) × Nat × Array (UInt64 × Nat)) := #[(embed, 16, #[w, t, x])]
+  let matvecN := (QwenPrograms.matvecN, codes[1]!)
+  let matvecO := (QwenPrograms.matvecO, codes[2]!)
+  let matvecD := (QwenPrograms.matvecD, codes[3]!)
+  let sumNorm := (QwenPrograms.sumNorm, codes[4]!)
+  let qkRope := (QwenPrograms.qkRope, codes[5]!)
+  let attScores := (QwenPrograms.attScores, codes[6]!)
+  let attMix := (QwenPrograms.attMix, codes[7]!)
+  let attJoin := (QwenPrograms.attJoin, codes[8]!)
+  let xAdd := (QwenPrograms.xAdd, codes[9]!)
+  let silu := (QwenPrograms.silu, codes[10]!)
+  let amax1 := (QwenPrograms.amax1, codes[11]!)
+  let amax2 := (QwenPrograms.amax2, codes[12]!)
+  -- One token's jobs, in the order they must run: each reads what the one before it wrote. A job
+  -- that takes parameters is given its own row of the table, the row with the job's number. A
+  -- matvec_n job has one group more than its rows need: that group adds up the squares of `x`.
+  let mut jobs : Array ((Program × UInt64) × Nat × Array (UInt64 × Nat)) := #[]
   let mut scores : Array Nat := #[]
-  for l in [0:layers] do
-    jobs := jobs.push (sumsq, 1, #[x, ss])
-    jobs := jobs.push (rmsnorm, 16, #[w, p (16 * l + 1), ss, x, xn])
-    jobs := jobs.push (matvec, 512, #[w, p (16 * l + 2), xn, part])
-    jobs := jobs.push (sumParts, 64, #[p (16 * l + 3), part, qkv])
-    jobs := jobs.push (qkRope, 64, #[w, p (16 * l + 4), g, qkv, q, kc, vc])
+  let p (jobs : Array ((Program × UInt64) × Nat × Array (UInt64 × Nat))) : UInt64 × Nat :=
+    (smallAt + parametersAt + (rowBytes * jobs.size).toUInt64, rowBytes)
+  jobs := jobs.push (embed, 16, #[w, p jobs, t, x, xg])
+  for _ in [0:layers] do
+    jobs := jobs.push (matvecN, 257, #[w, p jobs, xg, part, x, ss])
+    jobs := jobs.push (sumNorm, 64, #[p jobs, g, ss, part, qkv, vc])
+    jobs := jobs.push (qkRope, 48, #[w, p jobs, g, qkv, q, kc])
     scores := scores.push jobs.size
-    jobs := jobs.push (attScores, 1, #[p (16 * l + 5), g, q, kc, s])
-    jobs := jobs.push (attMix, 32, #[p (16 * l + 6), g, s, vc, att])
-    jobs := jobs.push (matvec, 128, #[w, p (16 * l + 7), att, part])
-    jobs := jobs.push (sumParts, 16, #[p (16 * l + 8), part, x])
-    jobs := jobs.push (sumsq, 1, #[x, ss])
-    jobs := jobs.push (rmsnorm, 16, #[w, p (16 * l + 10), ss, x, xn])
-    jobs := jobs.push (matvec, 768, #[w, p (16 * l + 11), xn, part])
-    jobs := jobs.push (siluMul, 48, #[part, h])
-    jobs := jobs.push (matvec, 128, #[w, p (16 * l + 13), h, part])
-    jobs := jobs.push (sumParts, 16, #[p (16 * l + 14), part, x])
+    jobs := jobs.push (attScores, 1, #[p jobs, g, q, kc, s])
+    jobs := jobs.push (attMix, 256, #[p jobs, g, s, vc, mx])
+    jobs := jobs.push (attJoin, 32, #[mx, att])
+    jobs := jobs.push (matvecO, 128, #[w, p jobs, att, part])
+    jobs := jobs.push (xAdd, 16, #[w, p jobs, part, x, xg])
+    jobs := jobs.push (matvecN, 385, #[w, p jobs, xg, part, x, ss])
+    jobs := jobs.push (silu, 48, #[p jobs, ss, part, h])
+    jobs := jobs.push (matvecD, 128, #[w, p jobs, h, part])
+    jobs := jobs.push (xAdd, 16, #[w, p jobs, part, x, xg])
   let body := jobs.size
-  jobs := jobs.push (sumsq, 1, #[x, ss])
-  jobs := jobs.push (rmsnorm, 16, #[w, p 449, ss, x, xn])
-  jobs := jobs.push (matvec, vocabulary / 8, #[w, p 450, xn, part])
-  jobs := jobs.push (sumParts, vocabulary / 64, #[p 451, part, logits])
-  jobs := jobs.push (argmax1, 10, #[p 452, logits, bv, bi])
-  jobs := jobs.push (argmax2, 1, #[p 453, bv, bi, t])
+  jobs := jobs.push (matvecN, vocabulary / 16 + 1, #[w, p jobs, xg, part, x, ss])
+  jobs := jobs.push (sumNorm, vocabulary / 64, #[p jobs, g, ss, part, logits, vc])
+  jobs := jobs.push (amax1, 38, #[p jobs, logits, bv, bi])
+  jobs := jobs.push (amax2, 1, #[p jobs, bv, bi, bv2, bi2])
+  jobs := jobs.push (amax2, 1, #[p jobs, bv2, bi2, bv, t])
+  if body != bodyJobs || jobs.size != allJobs then refuse "the list of jobs is not the length the table of parameters is laid out for"
   let mut plan : Array (String × Program × UInt64 × Nat × Array (UInt64 × Nat)) := #[]
   for ((program, code), groups, arrays) in jobs do
     r ← r.add program code groups arrays
@@ -216,8 +243,8 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
 
 /-- Names up to two tokens the card is never to pick; 0xffffffff for none. -/
 def never (m : Qwen) (first second : UInt32) : Job Unit := do
-  poke (m.small + parametersAt + 16 * 452 + 4) first
-  poke (m.small + parametersAt + 16 * 452 + 8) second
+  poke (m.small + parametersAt + (rowBytes * pickJob).toUInt64 + 4) first
+  poke (m.small + parametersAt + (rowBytes * pickJob).toUInt64 + 8) second
 
 /-- Takes one token in at the next position. With `pick`, also has the card pick the token that
 follows and returns it; without, returns 0. `token` is none when the token going in is the one the
@@ -233,7 +260,7 @@ def step (m : Qwen) (runner : Runner) (token : Option UInt32) (pick : Bool) : Jo
   let picked ← if pick then peek (m.small + tokenAt) else pure 0
   return (runner, { m with position := m.position + 1 }, picked)
 
-/-- How long each kind of job takes: the first token's sixteen and the last six, each sent `times`
+/-- How long each kind of job takes: the first thirteen of a token and the last five, each sent `times`
 times over in one sending, as position `position` would have it. Returns a line for each, in
 hundredths of a microsecond a job by the processor's count (`ticksAMilli` of them to a millisecond).
 The model's own queue is put back after. What is in the arrays afterwards is not an answer to
@@ -242,7 +269,7 @@ def profile (m : Qwen) (runner : Runner) (position times : Nat) (ticksAMilli : U
   poke (m.small + turnsAt) position.toUInt32
   let mut r := { runner with queued := #[], jobs := 0, lead := 0 }
   let mut told := ""
-  for k in (List.range 16) ++ (List.range (m.all - m.body)).map (· + m.body) do
+  for k in (List.range (1 + layerJobs)) ++ (List.range (m.all - m.body)).map (· + m.body) do
     let (name, program, code, groups, arrays) := m.plan[k]!
     let groups := if m.scores.contains k then position / 4 + 1 else groups
     for _ in [0:times] do r ← r.add program code groups arrays
