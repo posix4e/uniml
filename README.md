@@ -53,7 +53,7 @@ reads the card.
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |
 | `scripts/` | Building the image, running it with a card passed through |
-| `trial/` | Scripts from the measurements in `TODO.md`, run in ordinary Linux guests |
+| `trial/` | Scripts and a small Vulkan test from the measurements in `TODO.md`, run in ordinary Linux guests |
 
 ## Licence
 
