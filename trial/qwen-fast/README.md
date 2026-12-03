@@ -468,7 +468,8 @@ From `c[0x1]` each reads the two address words of each of its bindings and nothi
 
 ## What was not run
 
-- Nothing was launched from the unikernel. All numbers are from Linux through NVK.
+- All numbers here are from Linux through NVK. The set has since run from the unikernel in a
+  trust domain, with the same ids: `TODO.md` has those runs and their per-job table.
 - Qwen3-4B was not run.
 - Only the reference prompt was run, to position 150. The attention launches were timed at
   position 999 with made-up cache contents, but no generation went that far.
