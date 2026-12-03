@@ -34,10 +34,12 @@ domain holds here, with these additions.
   answers alike once a model runs. The quote still says which program ran. It says nothing about who
   else saw the data.
 - **Weights are not in the image. Their hash is.** Whoever can reach the port can send weights,
-  once. The guest does not trust the sender: it hashes the bytes as they arrive, and the model runs
-  only if the hash is the one in `Uniml/Model/Qwen.lean`, and the tokenizer's file likewise. So the
-  image's measurement says which weights and which vocabulary can run. The check that reads them back from card memory shows the way
-  there loses nothing. It does not show the card keeps them: card memory is the card's.
+  once (32-bit `'w'` or 64-bit `'W'` for models over 4 GiB). The guest does not trust the sender:
+  it hashes the bytes as they arrive, and the model runs only if `(bytes, hash)` matches a known
+  configuration in `Uniml/Model/Qwen.lean` (Qwen3-0.6B or Qwen3-4B), and the tokenizer's file
+  likewise (`tokensHash`). So the image's measurement says which weights and which vocabulary can
+  run. The check that reads them back from card memory shows the way there loses nothing. It does
+  not show the card keeps them: card memory is the card's.
 - **An answer can be asked for with proof, and sealed to a key the quote vouches for.**
   At boot `gpu-boot` draws an ephemeral 32-byte X25519 secret key from `Platform.random` (kept in
   guest memory, never passed through `Nat` or `Int`). Asking for the key with a 32-byte challenge
@@ -206,7 +208,7 @@ Two things in that list are weaker than the rest of silo-os and we say so plainl
   write and carried in the image as bytes. The image measurement covers the bytes. It does not cover
   what the compiler did to produce them.
 - **Work runs in confidential mode with a driver of our own, by a way NVIDIA does not document.**
-  Small compiled programs and Qwen3-0.6B have run there and answered right (`TODO.md`). The compute
+  Small compiled programs, Qwen3-0.6B, and Qwen3-4B have run there and answered right (`TODO.md`). The compute
   channel is an ordinary compute channel with its ring, put pointer, method page (`mthdbufMem`),
   baked command lists, programs, job descriptions, weights, caches, and results all in protected
   card memory, written via the firmware (`0x20800afa`) or copy-engine decrypt (`Uniml/Gpu/Copy.lean`),

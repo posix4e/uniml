@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>uniml: Qwen on an H100 from a Lean unikernel in confidential mode</title>
-<meta name="description" content="Qwen3-0.6B running on an NVIDIA H100 from a 2.3 MB bare-metal Lean 4 unikernel inside an Intel TDX trust domain — no Linux, no NVIDIA driver, no CUDA in the guest — at 353 to 398 tokens/s in confidential mode with HPKE-sealed prompts and dual TDX + NVIDIA attestation.">
-<meta property="og:title" content="uniml: Qwen on an H100 from a Lean unikernel in confidential mode">
-<meta property="og:description" content="Private inference with proof: 353–398 tokens/s in H100 confidential mode from a 2.3 MB Lean 4 unikernel inside Intel TDX, with HPKE-sealed Q&amp;A and dual Intel TDX + NVIDIA P-384 attestation.">
+<title>uniml: Qwen3-4B &amp; 0.6B on an H100 from a Lean unikernel in confidential mode</title>
+<meta name="description" content="Qwen3-4B (202 tok/s) and Qwen3-0.6B (353–398 tok/s) running on an NVIDIA H100 from a bare-metal Lean 4 unikernel inside an Intel TDX trust domain — no Linux, no NVIDIA driver, no CUDA in the guest — with HPKE-sealed multi-turn OS sessions and dual TDX + NVIDIA attestation.">
+<meta property="og:title" content="uniml: Qwen3-4B &amp; 0.6B on an H100 from a Lean unikernel in confidential mode">
+<meta property="og:description" content="Private inference with proof: Qwen3-4B at 202 tok/s (97% of CUDA CC) and Qwen3-0.6B at 353–398 tok/s in H100 confidential mode from a Lean 4 unikernel inside Intel TDX, with HPKE-sealed Q&amp;A and dual Intel TDX + NVIDIA P-384 attestation.">
 <meta property="og:type" content="website">
 <style>
   :root {
@@ -109,11 +109,12 @@
   </div>
 
   <h1>Private inference on an H100, with no Linux in the guest.</h1>
-  <p class="lede"><code>uniml</code> runs <strong>Qwen3-0.6B</strong> on a passed-through NVIDIA H100 from a
-    <strong>2.3 MB Lean 4 unikernel</strong> (<a href="https://github.com/posix4e/cluck">silo-os</a>) inside an
+  <p class="lede"><code>uniml</code> runs <strong>Qwen3-4B</strong> and <strong>Qwen3-0.6B</strong> on a passed-through NVIDIA H100 from a
+    <strong>Lean 4 unikernel</strong> (<a href="https://github.com/posix4e/cluck">silo-os</a>) inside an
     Intel TDX trust domain: <strong>no Linux, no C library, no NVIDIA driver, and no CUDA</strong> inside the
-    guest. In the card's confidential mode, prompts and answers are sealed end-to-end with HPKE to an ephemeral
-    key vouched for by both an Intel TDX quote and the H100's signed SPDM attestation.</p>
+    guest. In the card's confidential mode, prompts, multi-turn <a href="os.html">OS shell sessions</a>, and answers
+    are sealed end-to-end with HPKE to an ephemeral key vouched for by both an Intel TDX quote and the H100's signed
+    SPDM attestation.</p>
   <div class="actions">
     <a class="button main" href="#results">Jump to results</a>
     <a class="button" href="os.html">Confidential OS terminal</a>
@@ -124,10 +125,10 @@
   </div>
 
   <div class="facts">
+    <div class="fact"><b>202 tok/s (4B)</b><span>Qwen3-4B in H100 confidential mode (96.7% of CUDA CC), 128/128 exact fp32 &amp; bf16 IDs</span></div>
     <div class="fact"><b>353–398 tok/s</b><span>Qwen3-0.6B in H100 confidential mode, 128/128 exact PyTorch fp32 token IDs</span></div>
-    <div class="fact"><b>2.3 MB EFI</b><span>one bare-metal Lean 4 image in TDX; zero Linux, libc, NVIDIA driver, or CUDA in guest</span></div>
-    <div class="fact"><b>2 hardware roots</b><span>Intel TDX quote (RTMR1 from image) + NVIDIA Device Identity CA P-384 chain &amp; 64 signed measurements</span></div>
-    <div class="fact"><b>~2.9 s boot</b><span>SPDM 1.1 key exchange, encrypted GSP 570.144 start, 64-block measurements, and attested X25519 key</span></div>
+    <div class="fact"><b>4,096 context</b><span>multi-turn KV cache + HPKE-sealed <code>'o'</code> shell verified in browser &amp; CLI</span></div>
+    <div class="fact"><b>2 hardware roots</b><span>Intel TDX quote (RTMR1 from EFI image) + NVIDIA Device Identity CA P-384 chain &amp; 64 signed measurements</span></div>
   </div>
 
   <section id="results">
@@ -140,6 +141,62 @@
       23-token reference prompt (128 generated tokens, end tokens suppressed): <strong>128 of 128 match PyTorch in
       32-bit floats</strong> (and the first 66 match the bf16 reference, where PyTorch fp32 also diverges).</p>
 
+    <h3 style="margin-top:24px">Qwen3-4B (run 86 · 8.05 GB bf16 weights · 36 layers · 4K context)</h3>
+    <p class="wide">Measured on the same H100 NVL and TDX host with <code>cc-qwen4b-try.sh 86</code>: greedy decoding
+      on the 23-token reference prompt (128 generated tokens) matched <strong>128 of 128 PyTorch fp32 and bf16 token IDs</strong>
+      in both ordinary and confidential mode.</p>
+    <div class="table">
+      <table>
+        <thead>
+          <tr>
+            <th>Stack (Qwen3-4B)</th>
+            <th>Mode</th>
+            <th class="n">Generated tok/s</th>
+            <th class="n">Prompt tok/s</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="hl">
+            <td><code>uniml</code> (Lean unikernel + TDX)</td>
+            <td>Confidential (CC)</td>
+            <td class="n">202</td>
+            <td class="n">39 cold</td>
+            <td>Run 86: <code>8.05 GB</code> via <code>'W'</code> + CE decrypt at <code>53 MiB/s</code>, 438 jobs/tok; 3-turn sealed <code>'o'</code> OS session (<code>pos=155→208→228/4096</code>)</td>
+          </tr>
+          <tr>
+            <td><code>uniml</code> (Lean unikernel + TDX)</td>
+            <td>Ordinary</td>
+            <td class="n">209</td>
+            <td class="n">88 cold</td>
+            <td>Run 86: <code>260 ms</code> cold 23-tok prompt, <code>606 ms</code> for 127 gen tokens; <code>59 MiB/s</code> load</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (Vulkan / Mesa)</td>
+            <td>Ordinary VM</td>
+            <td class="n">100</td>
+            <td class="n">—</td>
+            <td>Same Mesa Hopper Vulkan stack on Linux</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (CUDA 13, NVIDIA 580)</td>
+            <td>Confidential (TDX)</td>
+            <td class="n">209</td>
+            <td class="n">—</td>
+            <td>CUDA CC ceiling; <code>uniml</code> CC reaches <strong>96.7%</strong> of CUDA CC</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (CUDA 13, NVIDIA 580)</td>
+            <td>Ordinary VM</td>
+            <td class="n">213</td>
+            <td class="n">—</td>
+            <td>Ordinary-mode CUDA reference ceiling</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:28px">Qwen3-0.6B (runs 71–80 · 1.19 GB bf16 weights · 28 layers)</h3>
     <div class="table">
       <table>
         <thead>
@@ -201,6 +258,62 @@
     <h3 style="margin-top:28px">Confidential-mode startup, weight transfer, and proof timings</h3>
     <p class="wide">Numbers from clean confidential-mode runs 71, 75, 76, and 78 with zero runtime firmware asserts
       and <code>CC mode is off</code> verified afterwards on every run.</p>
+    <h3 style="margin-top:24px">Qwen3-4B (run 86 · 8.05 GB bf16 weights · 36 layers · 4K context)</h3>
+    <p class="wide">Measured on the same H100 NVL and TDX host with <code>cc-qwen4b-try.sh 86</code>: greedy decoding
+      on the 23-token reference prompt (128 generated tokens) matched <strong>128 of 128 PyTorch fp32 and bf16 token IDs</strong>
+      in both ordinary and confidential mode.</p>
+    <div class="table">
+      <table>
+        <thead>
+          <tr>
+            <th>Stack (Qwen3-4B)</th>
+            <th>Mode</th>
+            <th class="n">Generated tok/s</th>
+            <th class="n">Prompt tok/s</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="hl">
+            <td><code>uniml</code> (Lean unikernel + TDX)</td>
+            <td>Confidential (CC)</td>
+            <td class="n">202</td>
+            <td class="n">39 cold</td>
+            <td>Run 86: <code>8.05 GB</code> via <code>'W'</code> + CE decrypt at <code>53 MiB/s</code>, 438 jobs/tok; 3-turn sealed <code>'o'</code> OS session (<code>pos=155→208→228/4096</code>)</td>
+          </tr>
+          <tr>
+            <td><code>uniml</code> (Lean unikernel + TDX)</td>
+            <td>Ordinary</td>
+            <td class="n">209</td>
+            <td class="n">88 cold</td>
+            <td>Run 86: <code>260 ms</code> cold 23-tok prompt, <code>606 ms</code> for 127 gen tokens; <code>59 MiB/s</code> load</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (Vulkan / Mesa)</td>
+            <td>Ordinary VM</td>
+            <td class="n">100</td>
+            <td class="n">—</td>
+            <td>Same Mesa Hopper Vulkan stack on Linux</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (CUDA 13, NVIDIA 580)</td>
+            <td>Confidential (TDX)</td>
+            <td class="n">209</td>
+            <td class="n">—</td>
+            <td>CUDA CC ceiling; <code>uniml</code> CC reaches <strong>96.7%</strong> of CUDA CC</td>
+          </tr>
+          <tr>
+            <td>Linux + llama.cpp (CUDA 13, NVIDIA 580)</td>
+            <td>Ordinary VM</td>
+            <td class="n">213</td>
+            <td class="n">—</td>
+            <td>Ordinary-mode CUDA reference ceiling</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:28px">Qwen3-0.6B (runs 71–80 · 1.19 GB bf16 weights · 28 layers)</h3>
     <div class="table">
       <table>
         <thead>
@@ -238,7 +351,17 @@
             <td>2 MiB zeroed small-array page, 13 shader programs, 342 compute jobs/token baked once into card memory</td>
           </tr>
           <tr>
-            <td>Sealed Q&amp;A + dual quotes (run 78)</td>
+            <td>Qwen3-4B weights (8.05 GB) CE-decrypted + verify</td>
+            <td class="n">143.1 s + 66.5 s</td>
+            <td><code>8,045,436,928 B</code> (SHA-256 <code>b7148744…359f</code>) via 64-bit <code>'W'</code> at <code>53 MiB/s</code>; readback verify <code>66,526 ms</code>; <code>60 ms</code> model setup</td>
+          </tr>
+          <tr>
+            <td>Sealed multi-turn <code>'o'</code> OS session (run 86)</td>
+            <td class="n">3 turns + <code>'k'</code></td>
+            <td>4K KV cache (<code>pos=155→208→228/4096</code>); each turn verified via <code>check-answer --require-cc</code> &amp; TDX + NVIDIA P-384 quotes</td>
+          </tr>
+          <tr>
+            <td>Sealed Q&amp;A + dual quotes (0.6B, run 78)</td>
             <td class="n">2 × 5,243 B quotes</td>
             <td><code>'k'</code> attested sealing key + <code>'e'</code> HPKE-sealed Q&amp;A; 23 prompt tokens, 60 out; zero plaintext on wire</td>
           </tr>
@@ -257,7 +380,7 @@
     <div class="stack">
       <div class="layer">
         <div><b>Model &amp; service</b><span class="lang">Lean</span></div>
-        <span><code>GpuBoot.lean</code>, <code>Uniml/Model/Qwen.lean</code> (342 jobs/token, 28 layers, 1,024-position KV caches),
+        <span><code>GpuBoot.lean</code>, <code>Uniml/Model/Qwen.lean</code> (configurable <code>Qwen.Config</code> for Qwen3-4B 438 jobs/tok and Qwen3-0.6B 342 jobs/tok, 4,096-position KV caches, multi-turn <code>'o'</code> OS sessions),
           <code>Uniml/Text/</code> (hand-written BPE tokenizer matching Hugging Face on 75/76 cases and refusing non-NFC),
           and <code>Uniml/Proof.lean</code> (<code>UNIMLKEY1</code>, <code>UNIMLANS2</code>).</span>
       </div>
@@ -277,7 +400,7 @@
       </div>
       <div class="layer c">
         <div><b>Compute shaders</b><span class="lang">Mesa NAK → Hopper ISA 90</span></div>
-        <span><code>Uniml/Model/QwenPrograms.lean</code>: 13 compute shaders compiled offline from
+        <span><code>Uniml/Model/QwenPrograms.lean</code>: 13 compute shaders (plus 3 Qwen3-4B <code>matvec</code> widths) compiled offline from
           <code>trial/qwen-fast/*.comp</code> by Mesa commit <code>c9fd312</code> with the two-line fix in
           <code>trial/mesa-hopper.patch</code> (<code>NAK_DEBUG=nougpr</code>). Embedded as bytes inside the measured image.</span>
       </div>
@@ -412,9 +535,9 @@
             channel's shared <code>errorNotifierMem</code> page are visible to the host; GPU side channels are unaddressed.</li>
           <li><strong>Undocumented CC compute launch</strong> — our compute channel path works on firmware 570.144, but
             NVIDIA does not document it and a future firmware could reject it.</li>
-          <li><strong>Limited test envelope &amp; unreviewed code</strong> — contexts past position 255 (triggering the
-            <code>att_scores</code> bucket resize) have not been run in CC mode; nobody outside the project has reviewed
-            the code.</li>
+          <li><strong>Limited test envelope &amp; unreviewed code</strong> — 1,400-token chunked prompts passed in CC
+            mode on Qwen3-0.6B (run 84), while Qwen3-4B contexts past position 228 (bucket resize at 256) have not yet
+            been run; nobody outside the project has reviewed the code.</li>
         </ul>
       </div>
     </div>
@@ -465,10 +588,11 @@ scripts/check-answer "$CHALLENGE" 120 "Explain in three sentences why the sky is
     <div class="card" style="margin-top:18px">
       <span class="when">Interactive Confidential OS · 'k' &amp; 'o'</span>
       <h3>Browser terminal &amp; CLI shell</h3>
-      <p>Once the guest is running with weights and tokenizer loaded, start the untrusted HTTP bridge
-        (<code>scripts/os-server.py</code>, forwarding only <code>'k'</code>, <code>'e'</code>, <code>'o'</code>)
+      <p>Once the guest is running with Qwen3-4B or Qwen3-0.6B weights and tokenizer loaded, start the untrusted HTTP
+        bridge (<code>scripts/os-server.py</code>, forwarding only <code>'k'</code>, <code>'e'</code>, <code>'o'</code>)
         and open <a href="os.html"><code>os.html</code></a> for browser-side TDX + NVIDIA P-384 verification and
-        HPKE-sealed multi-turn commands, or run <code>scripts/os-shell.py</code> in a terminal.</p>
+        HPKE-sealed multi-turn commands, run <code>scripts/os-shell.py</code> in a terminal, or use
+        <code>scripts/launch-public-os.sh</code> to boot, load, and serve end-to-end in CC mode.</p>
     </div>
   </section>
 

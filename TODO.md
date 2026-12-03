@@ -282,6 +282,44 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **Qwen3-4B runs end-to-end in ordinary and confidential mode at 209 / 202 tokens a second with 128/128 reference IDs.**
+  2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
+  10de:2321, host TDX QGS quoting service), `bash /data/gpu-trial/cc-qwen4b-try.sh 86`
+  (`CC mode is off` verified afterwards).
+  - What changed (`Uniml/Model/QwenPrograms.lean`, `Uniml/Model/Qwen.lean`, `GpuBoot.lean`,
+    `scripts/send-firmware`, `trial/qwen/flatten.py`, `THREAT_MODEL.md`, `TODO.md`):
+    - Added `matvecN4B` (`QUADS=320, PARTS=16, NORM`), `matvecO4B` (`QUADS=512, PARTS=32`), and
+      `matvecD4B` (`QUADS=1216, PARTS=32`) to `Uniml/Model/QwenPrograms.lean` (compiled via pinned
+      patched Mesa `c9fd3120` + `trial/mesa-hopper.patch`, `NAK_DEBUG=nougpr,print`).
+    - Added `Qwen.Config` (`qwen3_0_6b`, `qwen3_4b`), moved `mx` out of `small` to `at_ + 0x0c000000`
+      (`524,288` B for 4B), parameterized `ensureScores` by `qHeads` and `pickJob` by layer count,
+      and switched `Qwen.fresh` to per-layer `w` buffer bindings (`wLayer l` / `wNext l`) so all
+      byte offsets inside NAK (`ishl %idx, 4` before `u2u64`) stay under 202 MiB for 7.5+ GiB
+      weights.
+    - Added 64-bit `'W'` weight-upload frame in `GpuBoot.lean` and `scripts/send-firmware` (used
+      for weights `>= 4 GiB`, 600 s default socket timeout), raised `World.floor` to `32 <<< 30`,
+      and matched `(weightsBytes, weightsHash)` in `modelReady`.
+  - Observed numbers (`cc-qwen4b-try.sh 86`, zero runtime firmware asserts):
+    - `lake build gpu-boot`, `scripts/build-efi tdx gpu-boot`, `lake exe model-check`, and
+      `lake exe crypto-check` all passed.
+    - Ordinary-mode Qwen3-0.6B regression: **128 of 128 PyTorch fp32 ids** (66 of 128 bf16) at
+      181 prompt (127 ms) / **335 generated tokens a second** (378 ms; weights 19,792 ms at
+      57 MiB/s, readback 4,366 ms).
+    - Ordinary-mode Qwen3-4B (8,045,436,928 B, SHA-256 `b7148744...359f`, arrived in 128,601 ms
+      at 59 MiB/s, readback 30,721 ms): **128 of 128 PyTorch fp32 AND bf16 ids** (`/data/gpu-trial/qwen4b/ref-4B.json`),
+      23 prompt tokens in 260 ms (88 tok/s), 127 more in 606 ms (**209 tokens a second**).
+    - Confidential-mode Qwen3-4B (`mode = 1`, weights streamed via CE decrypt in 143,064 ms at
+      53 MiB/s, encrypted readback 66,526 ms, set up in 60 ms / 438 jobs):
+      - Reference prompt: **128 of 128 PyTorch fp32 AND bf16 ids**, 23 prompt tokens in 581 ms
+        (39 tok/s), 127 more in 627 ms (**202 tokens a second**, matching CUDA CC 209 tok/s).
+      - `'k'` + 3-turn sealed `'o'` OS session verified via `verify_os_turn --require-cc`
+        (TDX quote, `RTMR1`, NVIDIA P-384 chain & 64-block measurement sig, `'k'` baseline pinning):
+        - Turn 1 (`flags=1`, `pwd && ls -la`): 99 in, 56 out, `pos=155/4096`, 631 ms / 324 ms (169 tok/s), `/home/user` listing.
+        - Turn 2 (`flags=0`, `echo "secret42" > note.txt && ls`): 25 in, 28 out, `pos=208/4096`, 295 ms / 193 ms (139 tok/s), `secret42\n-rw-r--r-- 1 user user 8 Nov  6 00:00 note.txt`.
+        - Turn 3 (`flags=0`, `cat note.txt`): 17 in, 3 out, `pos=228/4096`, 218 ms / 82 ms, `secret42`.
+  - Not run: Qwen3-4B past position 228 (or chunked `> 1,333`-token prompts on 4B); verifying the
+    64 H100 measurement blocks against a published NVIDIA RIM file; Qwen3-8B.
+
 - **4K context, exact multi-turn KV cache, and 5-turn sealed `'o'` OS session verified on H100 in confidential mode.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
   10de:2321, host TDX QGS quoting service), `bash /data/gpu-trial/cc-os-try.sh 84 300`
@@ -632,10 +670,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    and their signature checked, card memory reached by way of the firmware (`cpuCacheAttrib = 1`),
    the cipher made quick, a compute channel and compiled programs launched and right, enciphering
    copy-engine transfer both ways (`Copier.send` and `Copier.bring`), `mthdbufMem` in card memory,
-   Qwen3-0.6B running end-to-end with 128/128 PyTorch fp32 ids at 353 to 398 tokens a second, and
-   end-to-end HPKE-sealed Q&A (`'k'`/`'e'`/`'o'`) with 4K multi-turn KV cache, GPU certificate
-   chain, 64 signed measurements, and GSP `.fwimage` hash folded into the TDX quote and verified
-   in `scripts/check-answer` / `scripts/os-shell.py`.
+   Qwen3-0.6B (353 to 398 tok/s) and Qwen3-4B (202 tok/s) running end-to-end with 128/128 PyTorch
+   fp32 ids, and end-to-end HPKE-sealed Q&A (`'k'`/`'e'`/`'o'`) with 4K multi-turn KV cache, GPU
+   certificate chain, 64 signed measurements, and GSP `.fwimage` hash folded into the TDX quote
+   and verified in `scripts/check-answer` / `scripts/os-shell.py`.
    Next: comparing the 64 H100 measurement blocks against NVIDIA's published RIM, MRTD from OVMF,
-   and Qwen3-4B.
+   and Qwen3-8B.
 4. Speed, against the tables above.

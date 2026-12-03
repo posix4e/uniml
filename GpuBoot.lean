@@ -362,7 +362,7 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
   let top := (last + 1) &&& ~~~(0xfffff : UInt64)
   let direct ← Hw.openDirect (m.card.registers + 0x00700000) (0x100000 : USize)
   tell (if direct then "the processor reaches the card's memory opening itself" else "the card's memory opening is reached by asking the host each time")
-  let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((16 : UInt64) <<< 30), direct, say := tell }
+  let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((32 : UInt64) <<< 30), direct, say := tell }
   if let some keys := running.keys then
     -- Confidential mode: first, what of card memory can be reached at all.
     let staging ← Hw.allocSecond 0x100000
@@ -522,13 +522,14 @@ def modelAt : UInt64 := 0x3000000000
 def modelReady (m : Machine) : IO (Machine × Qwen) := do
   if let some model := m.model then return (m, model)
   let some (bytes, hash) := m.weights | fail "no weights have been sent"
-  if bytes != Qwen.weightsBytes || hexOf hash != Qwen.weightsHash then
-    fail "the weights in card memory are not the Qwen3-0.6B file this image knows"
+  let hashHex := hexOf hash
+  let some cfg := Qwen.known.find? (fun c => c.weightsBytes == bytes && c.weightsHash == hashHex)
+    | fail "the weights in card memory are not a model file this image knows"
   let before ← Efi.millis
   let (m, model) ← m.work fun runner => do
     let runner ← runner.go
-    Qwen.fresh runner weightsAt modelAt
-  say s!"gpu-boot: the model set up in {(← Efi.millis) - before} ms: {model.all} jobs for a token"
+    Qwen.fresh runner weightsAt modelAt (cfg := cfg)
+  say s!"gpu-boot: {cfg.name} set up in {(← Efi.millis) - before} ms: {model.all} jobs for a token"
   return ({ m with model := some model }, model)
 
 /-- Runs the model: `prompt` in, up to `count` tokens out. With `through`, the end tokens are never
@@ -610,8 +611,9 @@ control words. Gives the tokens that went in, those that came out, the text they
 about the pace. -/
 def answerText (m : Machine) (body : ByteArray) : IO (Machine × Array UInt32 × Array UInt32 × ByteArray × String) := do
   if body.size < 5 then fail "a question with nothing in it"
+  let (m, model) ← modelReady m
   let some (tokens, hash) := m.tokens | fail "no tokenizer has been sent"
-  if hexOf hash != Qwen.tokensHash then fail "the tokenizer that was sent is not the one this image knows"
+  if hexOf hash != model.config.tokensHash then fail "the tokenizer that was sent is not the one this model knows"
   let count := (get32 body 0).toNat
   let plain (text : String) (out : Array UInt32) : IO (Array UInt32) :=
     IO.ofExcept (tokens.plainIds text.toUTF8 out)
@@ -730,8 +732,9 @@ def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let flags := questionBody.get! 4
   let startNew := (flags &&& 1) != 0 || !m.osStarted
   let cmdBytes := questionBody.extract 5 questionBody.size
+  let (m, model) ← modelReady m
   let some (tokens, tokensHash) := m.tokens | fail "no tokenizer has been sent"
-  if hexOf tokensHash != Qwen.tokensHash then fail "the tokenizer that was sent is not the one this image knows"
+  if hexOf tokensHash != model.config.tokensHash then fail "the tokenizer that was sent is not the one this model knows"
   let plain (text : String) (out : Array UInt32) : IO (Array UInt32) :=
     IO.ofExcept (tokens.plainIds text.toUTF8 out)
   let mut prompt : Array UInt32 := #[]
@@ -769,14 +772,23 @@ def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
 
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
-  if u.head.size < 5 then
+  if u.head.isEmpty && bytes.isEmpty then return (m, some u, said)
+  let firstByte := if u.head.isEmpty then bytes[0]! else u.head[0]!
+  let headSize := if firstByte == 'W'.toUInt8 then 9 else 5
+  if u.head.size < headSize then
     if bytes.isEmpty then return (m, some u, said)
-    let take := min (5 - u.head.size) bytes.size
+    let take := min (headSize - u.head.size) bytes.size
     let head := u.head ++ bytes.extract 0 take
     let rest := bytes.extract take bytes.size
-    if head.size < 5 then return (m, some { u with head }, said)
+    if head.size < headSize then return (m, some { u with head }, said)
     let kind := head[0]!
-    let want := head[1]!.toNat <<< 24 ||| head[2]!.toNat <<< 16 ||| head[3]!.toNat <<< 8 ||| head[4]!.toNat
+    let want : Nat :=
+      if kind == 'W'.toUInt8 then
+        ((head[1]!.toUInt64 <<< 56) ||| (head[2]!.toUInt64 <<< 48) ||| (head[3]!.toUInt64 <<< 40) |||
+         (head[4]!.toUInt64 <<< 32) ||| (head[5]!.toUInt64 <<< 24) ||| (head[6]!.toUInt64 <<< 16) |||
+         (head[7]!.toUInt64 <<< 8) ||| head[8]!.toUInt64).toNat
+      else
+        head[1]!.toNat <<< 24 ||| head[2]!.toNat <<< 16 ||| head[3]!.toNat <<< 8 ||| head[4]!.toNat
     let u : Upload := { head, kind, want }
     -- What may be sent, and how much of it.
     if kind == 's'.toUInt8 && want == 0 then
@@ -795,7 +807,7 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     if kind == 'k'.toUInt8 && want == Uniml.Proof.challengeSize then return ← feed m u rest said
     if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8 || kind == 'e'.toUInt8 || kind == 'o'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
       return ← feed m u rest said
-    if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
+    if (kind == 'w'.toUInt8 || kind == 'W'.toUInt8) && want ≥ 4096 && want % 4096 == 0 then
       try
         let m ← weightsBegin m want
         return ← feed m u rest said
@@ -810,7 +822,7 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     let rest := bytes.extract take bytes.size
     let mut u := u
     let mut m := m
-    if u.kind == 'w'.toUInt8 then
+    if u.kind == 'w'.toUInt8 || u.kind == 'W'.toUInt8 then
       let some l := m.loading | return (m, none, said ++ "no weights are expected\n")
       try
         let (m', l) ← weightsTake { m with loading := none } l bytes 0 take

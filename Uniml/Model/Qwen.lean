@@ -22,19 +22,104 @@ open Uniml.Gpu
 
 namespace Qwen
 
-def layers : Nat := 28
+/-- Model-specific shape, flat weights layout, and matvec shader selection. -/
+structure Config where
+  name : String
+  layers : Nat
+  hidden : Nat
+  mlp : Nat
+  qHeads : Nat
+  kvHeads : Nat
+  qLog2 : Nat
+  gqaLog2 : Nat
+  /-- 1 / hidden as the bits of a 32-bit float, for RMSNorm. -/
+  overHidden : Nat
+  weightsBytes : Nat
+  weightsHash : String
+  tokensHash : String
+  layerBase : Nat
+  layerStride : Nat
+  finalNormAt : Nat
+  qkvProjOff : Nat
+  oProjOff : Nat
+  qNormOff : Nat
+  kNormOff : Nat
+  postNormOff : Nat
+  mlpGateUpOff : Nat
+  mlpDownOff : Nat
+  matvecN : Program
+  matvecO : Program
+  matvecD : Program
+
+def qwen3_0_6b : Config where
+  name := "Qwen3-0.6B"
+  layers := 28
+  hidden := 1024
+  mlp := 3072
+  qHeads := 16
+  kvHeads := 8
+  qLog2 := 4
+  gqaLog2 := 1
+  overHidden := 0x3a800000
+  weightsBytes := 1192431616
+  weightsHash := "dd0a68846f5c83726e351ebd4407e8206a5c296ac75a5d73ac1f2d1a7cd6a60e"
+  tokensHash := "0172b9664abd7f48ac1c2ecd18277cc66825a6c85676ce64ac1c49d43d227a0a"
+  layerBase := 77791232
+  layerStride := 7868416
+  finalNormAt := 298106880
+  qkvProjOff := 1024
+  oProjOff := 2098176
+  qNormOff := 3146752
+  kNormOff := 3147776
+  postNormOff := 3148800
+  mlpGateUpOff := 3149824
+  mlpDownOff := 6295552
+  matvecN := QwenPrograms.matvecN
+  matvecO := QwenPrograms.matvecO
+  matvecD := QwenPrograms.matvecD
+
+def qwen3_4b : Config where
+  name := "Qwen3-4B"
+  layers := 36
+  hidden := 2560
+  mlp := 9728
+  qHeads := 32
+  kvHeads := 8
+  qLog2 := 5
+  gqaLog2 := 2
+  overHidden := 0x39cccccd
+  weightsBytes := 8045436928
+  weightsHash := "b71487445a0a1b44e70e706c85b6093f082452da0e3748b8b591cdb0c471359f"
+  tokensHash := "0172b9664abd7f48ac1c2ecd18277cc66825a6c85676ce64ac1c49d43d227a0a"
+  layerBase := 194478080
+  layerStride := 50468864
+  finalNormAt := 2011357184
+  qkvProjOff := 2048
+  oProjOff := 7866368
+  qNormOff := 13109248
+  kNormOff := 13110272
+  postNormOff := 13111296
+  mlpGateUpOff := 13113344
+  mlpDownOff := 38017024
+  matvecN := QwenPrograms.matvecN4B
+  matvecO := QwenPrograms.matvecO4B
+  matvecD := QwenPrograms.matvecD4B
+
+def known : List Config := [qwen3_0_6b, qwen3_4b]
+
+def layers : Nat := qwen3_0_6b.layers
 def vocabulary : Nat := 151936
 
 /-- The flat weights file: its length, and its SHA-256 as `trial/qwen/flatten.py` printed it. -/
-def weightsBytes : Nat := 1192431616
-def weightsHash : String := "dd0a68846f5c83726e351ebd4407e8206a5c296ac75a5d73ac1f2d1a7cd6a60e"
+def weightsBytes : Nat := qwen3_0_6b.weightsBytes
+def weightsHash : String := qwen3_0_6b.weightsHash
 
 /-- The SHA-256 of the model's tokenizer as `scripts/pack-tokenizer` packs it. -/
-def tokensHash : String := "0172b9664abd7f48ac1c2ecd18277cc66825a6c85676ce64ac1c49d43d227a0a"
+def tokensHash : String := qwen3_0_6b.tokensHash
 
 /-- Where a layer's tensors start in the weights, counted in 32-bit words, and the final norm's gains. -/
-def layerAt (l : Nat) : Nat := 77791232 + 7868416 * l
-def finalNormAt : Nat := 298106880
+def layerAt (cfg : Config) (l : Nat) : Nat := cfg.layerBase + cfg.layerStride * l
+def finalNormAt : Nat := qwen3_0_6b.finalNormAt
 
 /-- The model's two end tokens, and the control words of its chat template. -/
 def endOfTurn : UInt32 := 151645
@@ -56,22 +141,24 @@ def turns : Array UInt32 := #[
 
 /-- One token's jobs: one to take the token in, twelve for each layer, five to pick the next. -/
 def layerJobs : Nat := 12
-def bodyJobs : Nat := 1 + layerJobs * layers
-def allJobs : Nat := bodyJobs + 5
+def bodyJobsOf (layers : Nat) : Nat := 1 + layerJobs * layers
+def allJobsOf (layers : Nat) : Nat := bodyJobsOf layers + 5
 
 /-- A row of the table of parameters is eight numbers, and every job has a row: job `j`'s is row `j`. -/
 def rowBytes : Nat := 32
 
 /-- The job that picks the best of each 64 logits. Its row names the tokens never to pick. -/
-def pickJob : Nat := bodyJobs + 2
-
-/-- 1 / 1024 as the bits of a 32-bit float: the one number in the table that is not whole. The
-programs that end a norm multiply by it, so that they need not be told the hidden size apart. -/
-def overHidden : Nat := 0x3a800000
+def pickJobOf (layers : Nat) : Nat := bodyJobsOf layers + 2
 
 /-- The table of parameters, for caches with room for `most` positions. What the numbers of a row
 mean is the job's program's business (`trial/qwen-fast/README.md`, "One token"). -/
-def parameters (most : Nat) (never : UInt32 × UInt32) : ByteArray := Id.run do
+def parameters (cfg : Config) (most : Nat) (never : UInt32 × UInt32) : ByteArray := Id.run do
+  let bodyJobs := bodyJobsOf cfg.layers
+  let allJobs := allJobsOf cfg.layers
+  let pickJob := pickJobOf cfg.layers
+  let qDim := cfg.qHeads * 128
+  let kDim := cfg.kvHeads * 128
+  let qkvDim := qDim + 2 * kDim
   let mut p := zeros (rowBytes * allJobs)
   let row (p : ByteArray) (r : Nat) (numbers : List Nat) : ByteArray := Id.run do
     let mut p := p
@@ -80,25 +167,25 @@ def parameters (most : Nat) (never : UInt32 × UInt32) : ByteArray := Id.run do
       p := set32 p at_ n.toUInt32
       at_ := at_ + 4
     return p
-  p := row p 0 [layerAt 0, 1024]
-  for l in [0:layers] do
-    let w := layerAt l
-    let c := l * most * 1024
+  p := row p 0 [cfg.layerBase, cfg.hidden]
+  for l in [0:cfg.layers] do
+    let c := l * most * kDim
     let j := 1 + layerJobs * l
-    p := row p j [w + 1024, 4096, 8]
-    p := row p (j + 1) [3072, c, most, overHidden]
-    p := row p (j + 2) [w + 3146752, w + 3147776, c, 2048, 1024]
-    p := row p (j + 3) [c, most, 1024, 4, 1]
-    p := row p (j + 4) [c, most, 1]
-    p := row p (j + 6) [w + 2098176, 1024]
-    p := row p (j + 7) [w + 3148800]
-    p := row p (j + 8) [w + 3149824, 6144, 8]
-    p := row p (j + 9) [3072, 0, 0, overHidden]
-    p := row p (j + 10) [w + 6295552, 1024]
-    -- The norm that comes next: the next layer's first, or after the last layer the final one.
-    p := row p (j + 11) [if l + 1 < layers then layerAt (l + 1) else finalNormAt]
-  p := row p bodyJobs [0, vocabulary, 8]
-  p := row p (bodyJobs + 1) [vocabulary, 0, 0, overHidden]
+    -- Each layer binds `w` at `layerAt cfg l`, so all byte offsets inside NAK stay < 4 GiB.
+    p := row p j [cfg.qkvProjOff, qkvDim, cfg.hidden / 128]
+    p := row p (j + 1) [qDim + kDim, c, most, cfg.overHidden]
+    p := row p (j + 2) [cfg.qNormOff, cfg.kNormOff, c, qDim, kDim]
+    p := row p (j + 3) [c, most, kDim, cfg.qLog2, cfg.gqaLog2]
+    p := row p (j + 4) [c, most, cfg.gqaLog2]
+    p := row p (j + 6) [cfg.oProjOff, cfg.hidden]
+    p := row p (j + 7) [cfg.postNormOff]
+    p := row p (j + 8) [cfg.mlpGateUpOff, 2 * cfg.mlp, cfg.hidden / 128]
+    p := row p (j + 9) [cfg.mlp, 0, 0, cfg.overHidden]
+    p := row p (j + 10) [cfg.mlpDownOff, cfg.hidden]
+    -- The norm that comes next: offset 0 in `wNext l` (`layerAt (l + 1)` or `finalNormAt`).
+    p := row p (j + 11) [0]
+  p := row p bodyJobs [0, vocabulary, cfg.hidden / 128]
+  p := row p (bodyJobs + 1) [vocabulary, 0, 0, cfg.overHidden]
   p := row p pickJob [vocabulary, never.1.toNat, never.2.toNat]
   p := row p (bodyJobs + 3) [2432, 64]
   p := row p (bodyJobs + 4) [64, 1]
@@ -108,6 +195,8 @@ end Qwen
 
 /-- The model set up on a channel. -/
 structure Qwen where
+  /-- Which model configuration is loaded. -/
+  config : Qwen.Config
   /-- How many positions the caches have room for. -/
   most : Nat
   /-- Card memory that holds the small arrays, and where the channel sees it. -/
@@ -116,9 +205,10 @@ structure Qwen where
   /-- The jobs whose size goes with the position, and the group count currently written in them. -/
   scores : Array Nat
   scoreGroups : Nat := 0
-  /-- How many jobs take a token in, and how many more pick the next. -/
+  /-- How many jobs take a token in, how many more pick the next, and the `amax1` job index. -/
   body : Nat
   all : Nat
+  pickJob : Nat
   /-- Baked static command lists in card memory: one token without picking, one with picking,
   the per-slot token-save copy jobs, and the per-position host-semaphore writes. -/
   bodyCmd : UInt64 × Nat
@@ -148,12 +238,15 @@ def scoreBucket : Nat := 256
 for the arrays, with nothing else in it. `never` names up to two tokens never to pick (0xffffffff
 for none). The runner's queue must be empty, and its slot table stays the model's. -/
 def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 4096)
-    (never : UInt32 × UInt32 := (0xffffffff, 0xffffffff)) : Job (Runner × Qwen) := do
+    (never : UInt32 × UInt32 := (0xffffffff, 0xffffffff)) (cfg : Config := qwen3_0_6b) : Job (Runner × Qwen) := do
   if runner.jobs != 0 then refuse "the runner has jobs queued"
   let space := runner.channel.session.space
   -- All arrays are the card's alone, in card memory, in pages of 2 MiB. The small ones share one
   -- such page, zeroed so confidential-mode writes to it are tracked cleanly.
   if most == 0 || most > 4096 || most % 4 != 0 then refuse "more positions than the arrays are laid out for"
+  let qDim := cfg.qHeads * 128
+  let kDim := cfg.kvHeads * 128
+  let qkvDim := qDim + 2 * kDim
   let large (bytes : Nat) (va : UInt64) (zeroed : Bool := false) : Job (UInt64 × UInt64 × Nat) := do
     let card ← grab (roundUp bytes 0x200000) 0x200000 zeroed
     space.mapLarge va card bytes
@@ -162,35 +255,44 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let within (offset bytes : Nat) : UInt64 × Nat := (smallAt + offset.toUInt64, bytes)
   -- Every array starts on a boundary of 16 bytes and is a multiple of 16 bytes long: the programs
   -- load four numbers at a time.
-  let x := within 0x00000 4096
+  let x := within 0x00000 (cfg.hidden * 4)
   let ss := within 0x10000 128
-  let xg := within 0x20000 4096
-  let qkv := within 0x30000 12288
-  let q := within 0x40000 8192
-  let att := within 0x50000 8192
-  let h := within 0x60000 12288
+  let xg := within 0x20000 (cfg.hidden * 4)
+  let qkv := within 0x30000 (qkvDim * 4)
+  let q := within 0x40000 (qDim * 4)
+  let att := within 0x50000 (qDim * 4)
+  let h := within 0x60000 (cfg.mlp * 4)
   let bv := within 0x70000 9728
   let bi := within 0x80000 9728
   let bv2 := within 0xc0000 256
   let bi2 := within 0xc8000 256
   let logits := within 0x100000 (vocabulary * 4)
-  let mx := within 0x1a0000 (2048 * 8 * 16)
-  let (_, sAt, sBytes) ← large (most * 16 * 4) (at_ + 0x08000000)
+  let (_, sAt, sBytes) ← large (most * cfg.qHeads * 4) (at_ + 0x08000000)
+  let (_, mxAt, mxBytes) ← large (qDim * 8 * 16) (at_ + 0x0c000000)
   let (_, partAt, partBytes) ← large (16 * vocabulary * 4) (at_ + 0x10000000)
-  let (_, kcAt, cacheBytes) ← large (28 * most * 1024 * 4) (at_ + 0x20000000)
-  let (_, vcAt, _) ← large (28 * most * 1024 * 4) (at_ + 0x60000000)
+  let (_, kcAt, cacheBytes) ← large (cfg.layers * most * kDim * 4) (at_ + 0x20000000)
+  let (_, vcAt, _) ← large (cfg.layers * most * kDim * 4) (at_ + 0x60000000)
   let s := (sAt, sBytes)
+  let mx := (mxAt, mxBytes)
   let part := (partAt, partBytes)
   let kc := (kcAt, cacheBytes)
   let vc := (vcAt, cacheBytes)
   discard <| space.flush
   -- The table of parameters and the table of turns, written into card memory.
-  let table := parameters most never
+  let table := parameters cfg most never
   for i in [0:table.size / 4] do poke (small + parametersAt + (4 * i).toUInt64) (get32 table (4 * i))
   for i in [0:16] do poke (small + turnsAt + (4 * i).toUInt64) 0
   for i in [0:turns.size] do poke (small + turnsAt + 64 + (4 * i).toUInt64) turns[i]!
   poke (small + tokenAt) 0
-  let w := (weights, weightsBytes)
+  let wHead := (weights, cfg.layerBase * 4 + roundUp (cfg.hidden * 2) 4096)
+  let wEmbed := (weights, cfg.layerBase * 4)
+  let wLayer (l : Nat) : UInt64 × Nat :=
+    (weights + (layerAt cfg l * 4).toUInt64, cfg.layerStride * 4)
+  let wNext (l : Nat) : UInt64 × Nat :=
+    if l + 1 < cfg.layers then
+      (weights + (layerAt cfg (l + 1) * 4).toUInt64, roundUp (cfg.hidden * 2) 4096)
+    else
+      (weights + (cfg.finalNormAt * 4).toUInt64, roundUp (cfg.hidden * 2) 4096)
   let g := (smallAt + turnsAt, 320)
   let t := (smallAt + tokenAt, 16)
   let names := #["embed", "matvec_n", "matvec_o", "matvec_d", "sum_norm", "qk_rope", "att_scores", "att_mix",
@@ -198,7 +300,7 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   -- The programs, each at a place of its own for good.
   let mut r := runner
   let mut codes : Array UInt64 := #[]
-  for program in [QwenPrograms.embed, QwenPrograms.matvecN, QwenPrograms.matvecO, QwenPrograms.matvecD,
+  for program in [QwenPrograms.embed, cfg.matvecN, cfg.matvecO, cfg.matvecD,
       QwenPrograms.sumNorm, QwenPrograms.qkRope, QwenPrograms.attScores, QwenPrograms.attMix,
       QwenPrograms.attJoin, QwenPrograms.xAdd, QwenPrograms.silu, QwenPrograms.amax1, QwenPrograms.amax2] do
     let (r', code) ← r.load program
@@ -207,9 +309,9 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let (r', copyCode) ← r.load Programs.copy
   r := r'
   let embed := (QwenPrograms.embed, codes[0]!)
-  let matvecN := (QwenPrograms.matvecN, codes[1]!)
-  let matvecO := (QwenPrograms.matvecO, codes[2]!)
-  let matvecD := (QwenPrograms.matvecD, codes[3]!)
+  let matvecN := (cfg.matvecN, codes[1]!)
+  let matvecO := (cfg.matvecO, codes[2]!)
+  let matvecD := (cfg.matvecD, codes[3]!)
   let sumNorm := (QwenPrograms.sumNorm, codes[4]!)
   let qkRope := (QwenPrograms.qkRope, codes[5]!)
   let attScores := (QwenPrograms.attScores, codes[6]!)
@@ -219,7 +321,7 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let silu := (QwenPrograms.silu, codes[10]!)
   let amax1 := (QwenPrograms.amax1, codes[11]!)
   let amax2 := (QwenPrograms.amax2, codes[12]!)
-  let initGroups := min (most / 4) (scoreBucket / 4)
+  let initGroups := min (most * cfg.qHeads / 64) (scoreBucket * cfg.qHeads / 64)
   -- One token's jobs, in the order they must run: each reads what the one before it wrote. A job
   -- that takes parameters is given its own row of the table, the row with the job's number. A
   -- matvec_n job has one group more than its rows need: that group adds up the squares of `x`.
@@ -227,28 +329,30 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let mut scores : Array Nat := #[]
   let p (jobs : Array ((Program × UInt64) × Nat × Array (UInt64 × Nat))) : UInt64 × Nat :=
     (smallAt + parametersAt + (rowBytes * jobs.size).toUInt64, rowBytes)
-  jobs := jobs.push (embed, 16, #[w, p jobs, t, x, xg])
-  for _ in [0:layers] do
-    jobs := jobs.push (matvecN, 257, #[w, p jobs, xg, part, x, ss])
-    jobs := jobs.push (sumNorm, 64, #[p jobs, g, ss, part, qkv, vc])
-    jobs := jobs.push (qkRope, 48, #[w, p jobs, g, qkv, q, kc])
+  jobs := jobs.push (embed, cfg.hidden / 64, #[wHead, p jobs, t, x, xg])
+  for l in [0:cfg.layers] do
+    let w := wLayer l
+    jobs := jobs.push (matvecN, qkvDim * 16 / 256 + 1, #[w, p jobs, xg, part, x, ss])
+    jobs := jobs.push (sumNorm, qkvDim / 64, #[p jobs, g, ss, part, qkv, vc])
+    jobs := jobs.push (qkRope, (cfg.qHeads + cfg.kvHeads) * 2, #[w, p jobs, g, qkv, q, kc])
     scores := scores.push jobs.size
     jobs := jobs.push (attScores, initGroups, #[p jobs, g, q, kc, s])
-    jobs := jobs.push (attMix, 256, #[p jobs, g, s, vc, mx])
-    jobs := jobs.push (attJoin, 32, #[mx, att])
-    jobs := jobs.push (matvecO, 128, #[w, p jobs, att, part])
-    jobs := jobs.push (xAdd, 16, #[w, p jobs, part, x, xg])
-    jobs := jobs.push (matvecN, 385, #[w, p jobs, xg, part, x, ss])
-    jobs := jobs.push (silu, 48, #[p jobs, ss, part, h])
-    jobs := jobs.push (matvecD, 128, #[w, p jobs, h, part])
-    jobs := jobs.push (xAdd, 16, #[w, p jobs, part, x, xg])
+    jobs := jobs.push (attMix, qDim * 8 / 64, #[p jobs, g, s, vc, mx])
+    jobs := jobs.push (attJoin, qDim / 64, #[mx, att])
+    jobs := jobs.push (matvecO, cfg.hidden * 32 / 256, #[w, p jobs, att, part])
+    jobs := jobs.push (xAdd, cfg.hidden / 64, #[w, p jobs, part, x, xg])
+    jobs := jobs.push (matvecN, 2 * cfg.mlp * 16 / 256 + 1, #[w, p jobs, xg, part, x, ss])
+    jobs := jobs.push (silu, cfg.mlp / 64, #[p jobs, ss, part, h])
+    jobs := jobs.push (matvecD, cfg.hidden * 32 / 256, #[w, p jobs, h, part])
+    jobs := jobs.push (xAdd, cfg.hidden / 64, #[wNext l, p jobs, part, x, xg])
   let body := jobs.size
-  jobs := jobs.push (matvecN, vocabulary / 16 + 1, #[w, p jobs, xg, part, x, ss])
+  jobs := jobs.push (matvecN, vocabulary / 16 + 1, #[wEmbed, p jobs, xg, part, x, ss])
   jobs := jobs.push (sumNorm, vocabulary / 64, #[p jobs, g, ss, part, logits, vc])
   jobs := jobs.push (amax1, 38, #[p jobs, logits, bv, bi])
   jobs := jobs.push (amax2, 1, #[p jobs, bv, bi, bv2, bi2])
   jobs := jobs.push (amax2, 1, #[p jobs, bv2, bi2, bv, t])
-  if body != bodyJobs || jobs.size != allJobs then refuse "the list of jobs is not the length the table of parameters is laid out for"
+  if body != bodyJobsOf cfg.layers || jobs.size != allJobsOf cfg.layers then
+    refuse "the list of jobs is not the length the table of parameters is laid out for"
   if !r.bound then
     let (r', readyAt, readyWords) ← r.bake computeReady
     r ← r'.sendMany #[(readyAt, readyWords)] (watch := !(← get).carrier.isSome)
@@ -283,19 +387,20 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let (r3, saveCmdsAt, _) ← r2.bake saveWords
   let (r4, posCmdsAt, _) ← r3.bake posWords
   let model : Qwen := {
-    most, small, smallAt, scores, scoreGroups := initGroups, body, all := jobs.size,
-    bodyCmd := (bodyAt, bodyCount), allCmd := (allAt, allCount), saveCmdsAt, posCmdsAt, plan
+    config := cfg, most, small, smallAt, scores, scoreGroups := initGroups, body, all := jobs.size,
+    pickJob := pickJobOf cfg.layers, bodyCmd := (bodyAt, bodyCount), allCmd := (allAt, allCount),
+    saveCmdsAt, posCmdsAt, plan
   }
   return (r4, model)
 
 /-- Names up to two tokens the card is never to pick; 0xffffffff for none. -/
 def never (m : Qwen) (first second : UInt32) : Job Unit := do
-  poke (m.small + parametersAt + (rowBytes * pickJob).toUInt64 + 4) first
-  poke (m.small + parametersAt + (rowBytes * pickJob).toUInt64 + 8) second
+  poke (m.small + parametersAt + (rowBytes * m.pickJob).toUInt64 + 4) first
+  poke (m.small + parametersAt + (rowBytes * m.pickJob).toUInt64 + 8) second
 
 /-- Ensures the attention-score jobs cover `maxPos`, resizing only when the bucket changes. -/
 def ensureScores (m : Qwen) (runner : Runner) (maxPos : Nat) : Job Qwen := do
-  let need := min (m.most / 4) (roundUp (maxPos + 1) scoreBucket / 4)
+  let need := min (m.most * m.config.qHeads / 64) (roundUp (maxPos + 1) scoreBucket * m.config.qHeads / 64)
   if need == m.scoreGroups then return m
   for job in m.scores do runner.resize job need
   return { m with scoreGroups := need }
@@ -414,7 +519,7 @@ def profile (m : Qwen) (runner : Runner) (position times : Nat) (ticksAMilli : U
   let mut told := ""
   for k in (List.range (1 + layerJobs)) ++ (List.range (m.all - m.body)).map (· + m.body) do
     let (name, program, code, groups, arrays) := m.plan[k]!
-    let groups := if m.scores.contains k then position / 4 + 1 else groups
+    let groups := if m.scores.contains k then ((position + 1) * m.config.qHeads + 63) / 64 else groups
     for _ in [0:times] do r ← r.add program code groups arrays
     let before ← Hw.ticks
     r ← r.go

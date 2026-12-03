@@ -150,7 +150,7 @@
 
   <div class="verdict" id="verdict">
     Not yet attested.
-    <small>Click “Connect &amp; Attest ('k')” to fetch and verify the guest's TDX quote and H100 CC evidence.</small>
+    <small>Click “Connect &amp; Verify ('k')” to fetch and verify the guest's TDX quote and H100 CC evidence.</small>
   </div>
 
   <div class="controls">
@@ -168,8 +168,8 @@
           <option value="512">512</option>
         </select>
       </div>
-      <button id="connect">Connect &amp; Attest ('k')</button>
-      <button id="resetBtn" class="secondary" disabled>Reset Session</button>
+      <button id="connect">Connect &amp; Verify ('k')</button>
+      <button id="resetBtn" class="secondary" disabled>New session</button>
     </div>
 
     <label class="toggle-line">
@@ -186,7 +186,8 @@
         <div class="field"><label for="pinFirmware">Expected GSP .fwimage SHA-256</label><input type="text" id="pinFirmware" placeholder="optional 64-hex" spellcheck="false"></div>
       </div>
       <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap">
-        <button type="button" id="fillQwen06" class="secondary">Fill Qwen3-0.6B + GSP 570.144 hashes</button>
+        <button type="button" id="fillQwen4B" class="secondary">Fill Qwen3-4B + GSP 570.144</button>
+        <button type="button" id="fillQwen06" class="secondary">Fill Qwen3-0.6B + GSP 570.144</button>
         <button type="button" id="clearPins" class="secondary">Clear pins</button>
       </div>
     </details>
@@ -200,6 +201,7 @@
           <h2 style="margin:0">Interactive Terminal</h2>
         </div>
         <div class="badges">
+          <span class="badge" id="modelBadge">no model</span>
           <span class="badge" id="kvBadge">KV 0 / 4096</span>
           <span class="badge" id="modeBadge">unattested</span>
           <span class="badge" id="turnBadge">new session</span>
@@ -271,10 +273,11 @@
 
   const { hex } = TdxQuote;
   const {
-    REFERENCE_HASHES,
+    KNOWN_MODELS,
     verifyKeyResponse,
     verifyAnswerResponse,
     buildOsRequest,
+    relayInfo,
     fetchKey,
     sendSealedFrame,
   } = UnimlOs;
@@ -349,6 +352,7 @@
 
     const h = result.hashes || {};
     const q = result.quoteFields || {};
+    if (result.model) pushFact("Model", result.model.name);
     if (h.sealPub) pushFact("seal-pub", h.sealPub);
     pushFact("GPU mode", result.mode === 1 ? "1 (Confidential Computing)" : result.mode === 0 ? "0 (Ordinary)" : "?");
     if (q.MRTD) pushFact("MRTD", q.MRTD);
@@ -378,10 +382,21 @@
     el("wireBox").hidden = false;
   }
 
+  el("fillQwen4B").addEventListener("click", () => {
+    const m = KNOWN_MODELS["qwen3-4b"];
+    if (!m.weights) {
+      appendLog("sys", null, "Qwen3-4B reference weights hash not yet configured; pin manually or connect to inspect attested hash.", null);
+    } else {
+      el("pinWeights").value = m.weights;
+    }
+    el("pinTokens").value = m.tokens;
+    el("pinFirmware").value = m.firmware;
+  });
   el("fillQwen06").addEventListener("click", () => {
-    el("pinWeights").value = REFERENCE_HASHES.weights;
-    el("pinTokens").value = REFERENCE_HASHES.tokens;
-    el("pinFirmware").value = REFERENCE_HASHES.firmware;
+    const m = KNOWN_MODELS["qwen3-0.6b"];
+    el("pinWeights").value = m.weights;
+    el("pinTokens").value = m.tokens;
+    el("pinFirmware").value = m.firmware;
   });
   el("clearPins").addEventListener("click", () => {
     el("pinRtmr1").value = "";
@@ -426,6 +441,9 @@
         rtmr1: res.quoteFields.RTMR1 || null,
       };
       resetNext = true;
+      const modelName = res.model ? res.model.name : "Custom model";
+      el("modelBadge").className = "badge " + (res.model && res.model.id !== "unloaded" ? "ok" : "warn");
+      el("modelBadge").textContent = modelName;
       el("modeBadge").className = "badge " + (res.mode === 1 ? "ok" : "warn");
       el("modeBadge").textContent = res.mode === 1 ? "H100 CC (mode=1)" : "ordinary (mode=0)";
       el("kvBadge").className = "badge ok";
@@ -433,13 +451,13 @@
 
       if (res.mode === 1) {
         setVerdict(
-          "Verified: Intel TDX quote + NVIDIA H100 Confidential Computing (mode = 1) + HPKE key active.",
+          `Verified (${modelName}): Intel TDX quote + NVIDIA H100 Confidential Computing (mode = 1) + HPKE key active.`,
           "good",
           `seal-pub ${res.hashes.sealPub.slice(0, 24)}…`
         );
       } else {
         setVerdict(
-          "Verified in ordinary mode (mode = 0, local dev override).",
+          `Verified (${modelName}) in ordinary mode (mode = 0, local dev override).`,
           "",
           "TDX quote holds, but the card is in ordinary mode and vouches for nothing."
         );
@@ -447,12 +465,17 @@
       appendLog(
         "sys",
         null,
-        `Attested sealing key ${res.hashes.sealPub.slice(0, 16)}… (mode=${res.mode}). Next command starts a fresh OS session.`,
+        `Attested ${modelName} sealing key ${res.hashes.sealPub.slice(0, 16)}… (mode=${res.mode}). Next command starts a fresh OS session.`,
         null
       );
     } catch (err) {
-      setVerdict("Connection or attestation error: " + (err.message || err), "bad");
-      appendLog("err", null, String(err.message || err), null);
+      if (err.busy || err.status === 503) {
+        setVerdict("Guest is busy serving another visitor (503).", "", "Please click Connect & Verify ('k') again in a moment.");
+        appendLog("sys", null, "Relay busy (503): another visitor is currently using the H100. Retry shortly.", null);
+      } else {
+        setVerdict("Connection or attestation error: " + (err.message || err), "bad");
+        appendLog("err", null, String(err.message || err), null);
+      }
     } finally {
       busy = false;
       el("connect").disabled = false;
@@ -518,6 +541,10 @@
       }
 
       resetNext = false;
+      if (res.model) {
+        el("modelBadge").className = "badge ok";
+        el("modelBadge").textContent = res.model.name;
+      }
       if (res.paceInfo && res.paceInfo.pos != null) {
         el("kvBadge").textContent = `KV ${res.paceInfo.pos} / ${res.paceInfo.most || 4096}`;
       }
@@ -530,7 +557,13 @@
       ].join(" · ");
       appendLog("turn", cmd, res.text, meta);
     } catch (err) {
-      appendLog("err", cmd, String(err.message || err), null);
+      if (err.busy || err.status === 503) {
+        // Preserve session state & input on 503 busy queue so visitor can immediately retry.
+        el("cmdInput").value = cmd;
+        appendLog("sys", cmd, "[503 busy] Guest is serving another visitor; your command was kept in the input box — press Enter to retry.", null);
+      } else {
+        appendLog("err", cmd, String(err.message || err), null);
+      }
     } finally {
       busy = false;
       el("connect").disabled = false;
@@ -570,6 +603,25 @@
       submitCommand();
     });
   }
+
+  // Non-blocking relay probe on load to show guest reachability & model hint.
+  relayInfo(el("relay").value.trim()).then((info) => {
+    if (sealPub) return;
+    const hint = info.modelHint ? ` (${info.modelHint})` : "";
+    if (info.guestReachable) {
+      setVerdict(
+        `Relay reachable; guest is up${hint}.`,
+        "",
+        "Click “Connect & Verify ('k')” to attest the TDX quote and H100 CC state before sending commands."
+      );
+    } else {
+      setVerdict(
+        "Relay reachable, waiting for guest on TCP port.",
+        "",
+        "Start or finish loading the TDX guest, then click “Connect & Verify ('k')”."
+      );
+    }
+  }).catch(() => {});
 })();
 </script>
 </body>

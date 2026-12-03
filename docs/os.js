@@ -20,12 +20,38 @@
   const INFO_ANSWER = text("uniml sealed answer v1");
   const ZERO_HASH = "00".repeat(32);
 
-  // Known Qwen3-0.6B + GSP 570.144 reference SHA-256 digests (from Uniml/Model/Qwen.lean).
+  // Known Qwen3 models + GSP 570.144 reference SHA-256 digests (from Uniml/Model/Qwen.lean).
   const REFERENCE_HASHES = {
     weights: "dd0a68846f5c83726e351ebd4407e8206a5c296ac75a5d73ac1f2d1a7cd6a60e",
     tokens: "0172b9664abd7f48ac1c2ecd18277cc66825a6c85676ce64ac1c49d43d227a0a",
     firmware: "574c85ded65d056b79c68d4ec849e7360066f521031122b2184744da21e55c28",
   };
+
+  const KNOWN_MODELS = {
+    "qwen3-0.6b": {
+      id: "qwen3-0.6b",
+      name: "Qwen3-0.6B",
+      weights: REFERENCE_HASHES.weights,
+      tokens: REFERENCE_HASHES.tokens,
+      firmware: REFERENCE_HASHES.firmware,
+    },
+    "qwen3-4b": {
+      id: "qwen3-4b",
+      name: "Qwen3-4B",
+      weights: "b71487445a0a1b44e70e706c85b6093f082452da0e3748b8b591cdb0c471359f",
+      tokens: REFERENCE_HASHES.tokens,
+      firmware: REFERENCE_HASHES.firmware,
+    },
+  };
+
+  function identifyModel(weightsHex) {
+    const w = String(weightsHex || "").trim().toLowerCase();
+    if (!w || w === ZERO_HASH) return { id: "unloaded", name: "No weights loaded" };
+    for (const model of Object.values(KNOWN_MODELS)) {
+      if (model.weights && model.weights === w) return model;
+    }
+    return { id: "custom", name: "Custom model" };
+  }
 
   const u32le = (b, at) => (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
   const push32le = (n) => new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]);
@@ -339,15 +365,17 @@
     }
 
     const good = steps.length >= 10 && steps.every((s) => s.ok);
+    const weightsHex = ks ? hex(ks.weights) : null;
     return {
       good,
       steps,
       sealPub: good && ks ? ks.sealPub : null,
       mode: ks ? ks.mode : null,
+      model: weightsHex ? identifyModel(weightsHex) : null,
       hashes: ks
         ? {
             sealPub: hex(ks.sealPub),
-            weights: hex(ks.weights),
+            weights: weightsHex,
             tokens: hex(ks.tokens),
             firmware: hex(ks.firmware),
             gpuChainHash: hex(ks.gpuChainHash),
@@ -419,6 +447,7 @@
     }
 
     const good = steps.length >= 11 && steps.every((s) => s.ok);
+    const weightsHex = st ? hex(st.weights) : null;
     return {
       good,
       steps,
@@ -429,9 +458,10 @@
       went: st ? st.went : [],
       came: st ? st.came : [],
       mode: st ? st.mode : null,
+      model: weightsHex ? identifyModel(weightsHex) : null,
       hashes: st
         ? {
-            weights: hex(st.weights),
+            weights: weightsHex,
             tokens: hex(st.tokens),
             firmware: hex(st.firmware),
             gpuChainHash: hex(st.gpuChainHash),
@@ -479,11 +509,26 @@
 
   // ---- Untrusted HTTP relay client (talks to scripts/os-server.py)
 
+  function httpError(resp, data, fallback) {
+    const err = new Error((data && data.error) || fallback);
+    err.status = resp.status;
+    err.busy = Boolean((data && data.busy) || resp.status === 503);
+    return err;
+  }
+
   async function relayInfo(relayBase, fetcher = fetch) {
     const base = String(relayBase || "").replace(/\/+$/, "");
     const resp = await fetcher(base + "/api/info", { cache: "no-store" });
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `relay /api/info returned ${resp.status}`);
+    if (!resp.ok) throw httpError(resp, data, `relay /api/info returned ${resp.status}`);
+    return data;
+  }
+
+  async function relayHealth(relayBase, fetcher = fetch) {
+    const base = String(relayBase || "").replace(/\/+$/, "");
+    const resp = await fetcher(base + "/api/health", { cache: "no-store" });
+    const data = await resp.json();
+    if (!resp.ok) throw httpError(resp, data, `relay /api/health returned ${resp.status}`);
     return data;
   }
 
@@ -496,7 +541,7 @@
       body: JSON.stringify({ challenge: hex(challenge) }),
     });
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `relay /api/key returned ${resp.status}`);
+    if (!resp.ok) throw httpError(resp, data, `relay /api/key returned ${resp.status}`);
     return { raw: data.raw, challenge };
   }
 
@@ -509,13 +554,15 @@
       body: sealedBytes,
     });
     const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `relay /api/${kind} returned ${resp.status}`);
+    if (!resp.ok) throw httpError(resp, data, `relay /api/${kind} returned ${resp.status}`);
     return data.raw;
   }
 
   scope.UnimlOs = {
     REFERENCE_HASHES,
+    KNOWN_MODELS,
     ZERO_HASH,
+    identifyModel,
     parseResponseFields,
     parseKeyStatement,
     parseStatementV2,
@@ -526,6 +573,7 @@
     buildOsRequest,
     buildAskRequest,
     relayInfo,
+    relayHealth,
     fetchKey,
     sendSealedFrame,
   };

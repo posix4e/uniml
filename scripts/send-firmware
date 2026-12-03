@@ -277,7 +277,8 @@ def main():
         files = [(b"f", named("UNIML_FMC", "gh100", "fmc")),
                  (b"b", named("UNIML_LOADER", "gh100", "bootloader")),
                  (b"g", read(root, "ga102", "gsp", version))]
-        with socket.create_connection((host, port), timeout=120) as s:
+        timeout_s = int(os.environ.get("UNIML_TIMEOUT", "600"))
+        with socket.create_connection((host, port), timeout=timeout_s) as s:
             for letter, body in files:
                 s.sendall(letter + len(body).to_bytes(4, "big") + body)
             s.sendall(b"s" + (0).to_bytes(4, "big"))
@@ -286,7 +287,11 @@ def main():
             weights = os.environ.get("UNIML_WEIGHTS")
             if weights:
                 # A model's weights, as one flat file whose length is a multiple of 4096.
-                s.sendall(b"w" + os.path.getsize(weights).to_bytes(4, "big"))
+                wsize = os.path.getsize(weights)
+                if wsize >= (1 << 32):
+                    s.sendall(b"W" + wsize.to_bytes(8, "big"))
+                else:
+                    s.sendall(b"w" + wsize.to_bytes(4, "big"))
                 with open(weights, "rb") as f:
                     while piece := f.read(1 << 20):
                         s.sendall(piece)
