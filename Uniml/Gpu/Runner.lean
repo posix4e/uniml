@@ -27,6 +27,8 @@ structure Runner where
   room : Lent
   /-- Bytes of the room's first megabyte, which holds programs, in use. -/
   programs : Nat := 0
+  /-- Bytes of the static command-list area in card memory in use. -/
+  baked : Nat := 0
   /-- Commands queued and not yet sent, and how many jobs they launch. -/
   queued : Array UInt32 := #[]
   jobs : Nat := 0
@@ -47,6 +49,8 @@ def cardBytes : Nat := 0x200000
 def slotsAt : UInt64 := 0x100000
 def slotBytes : UInt64 := 0x300
 def slots : Nat := 1024
+def bakedAt : UInt64 := 0x1c0000
+def bakedBytes : Nat := 0x20000
 def numbersAt : UInt64 := 0x1e0000
 
 /-- In the shared memory, as the channel sees it from `base`: the list of commands and the mark. -/
@@ -81,6 +85,62 @@ def load (r : Runner) (p : Program) : Job (Runner × UInt64) := do
   if at_ + bytes.size > 0x100000 then refuse "no room left for programs"
   put (r.card + at_.toUInt64) bytes
   return ({ r with programs := at_ + bytes.size }, r.base + at_.toUInt64)
+
+/-- Writes a static list of commands into card memory once, returning its address in the channel's
+space and its word count. -/
+def bake (r : Runner) (words : Array UInt32) : Job (Runner × UInt64 × Nat) := do
+  let bytes := words.size * 4
+  let at_ := roundUp r.baked 16
+  if at_ + bytes > bakedBytes then refuse "no room left for baked commands"
+  put (r.card + bakedAt + at_.toUInt64) (words.foldl push32 ByteArray.empty)
+  return ({ r with baked := at_ + bytes }, r.base + bakedAt + at_.toUInt64, words.size)
+
+/-- Writes the description and array table of one job into slot `slotIndex` in card memory, returning
+its description address in the channel's space. -/
+def placeJob (r : Runner) (slotIndex : Nat) (p : Program) (code : UInt64) (groups : Nat)
+    (arrays : Array (UInt64 × Nat)) : Job UInt64 := do
+  if arrays.size > mostArrays then refuse "a job with more arrays than there is room to name"
+  if slotIndex ≥ slots then refuse "more jobs than slots"
+  let slot := slotsAt + slotIndex.toUInt64 * slotBytes
+  let mut names := zeros (16 * mostArrays)
+  for i in [0:arrays.size] do
+    names := set64 names (16 * i) arrays[i]!.1
+    names := set32 names (16 * i + 8) arrays[i]!.2.toUInt32
+  put (r.card + slot + 0x200) (names.extract 0 (16 * arrays.size))
+  put (r.card + slot) (describe p code groups #[(r.base + numbersAt, 0x800), (r.base + slot + 0x200, 16 * mostArrays)])
+  return r.base + slot
+
+/-- Sends a sequence of command lists (already in the channel's address space), followed by a mark
+written via `r.room` at `scratchWords`, and waits unless `watch` is off. -/
+def sendMany (r : Runner) (lists : Array (UInt64 × Nat)) (scratch : Array UInt32 := #[])
+    (ms : Nat := 20000) (watch : Bool := true) : Job Runner := do
+  let mark := r.mark + 1
+  let done := r.base + markAt
+  let markCmd : Array UInt32 :=
+    #[commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
+  let buf := scratch ++ markCmd
+  if buf.size * 4 > 0x20000 then refuse "too many scratch commands"
+  let t0 ← Hw.ticks
+  r.room.store 0 (buf.foldl push32 ByteArray.empty)
+  let t1 ← Hw.ticks
+  let markAddr := r.base + listAt + (scratch.size * 4).toUInt64
+  let allLists := lists.push (markAddr, markCmd.size)
+  let channel ← r.channel.runMany r.engine allLists ms
+  let t2 ← Hw.ticks
+  if !watch then
+    let spent := #[r.spent[0]! + (t1 - t0), r.spent[1]! + (t2 - t1), r.spent[2]!]
+    return { r with channel, mark, spent }
+  let finished ← r.room.await (markAt - listAt).toNat mark ms
+  let t3 ← Hw.ticks
+  let spent := #[r.spent[0]! + (t1 - t0), r.spent[1]! + (t2 - t1), r.spent[2]! + (t3 - t2)]
+  discard <| heard
+  if !finished then
+    let card := (← get).card
+    let mut noted := ""
+    for register in [0x00b83080, 0x00b83084, 0x00b83088, 0x00b8308c, 0x00b83090, 0x00b83094] do
+      noted := noted ++ " " ++ hex (← card.read register).toNat 8
+    refuse s!"the card did not finish batched work in {ms} ms; its note of a fault reads{noted}"
+  return { r with channel, mark, spent }
 
 /-- Sends a list of commands and waits until the engine is idle again. With `watch` off it does not
 wait: whoever sent it has something else wait for the mark, at `r.base + markAt`, to be `r.mark`. -/
@@ -122,9 +182,9 @@ def again (r : Runner) (jobs : Nat) (ms : Nat := 20000) : Job Runner := do
   if jobs == 0 || jobs > r.jobs then refuse "asked to send jobs that are not queued"
   r.send (if jobs == r.jobs then r.queued else r.queued.extract 0 (r.lead + computeLaunchWords * jobs)) jobs ms
 
-/-- Changes how many groups of threads a queued job runs in. -/
+/-- Changes how many groups of threads a job runs in. -/
 def resize (r : Runner) (job groups : Nat) : Job Unit := do
-  if job ≥ r.jobs then refuse "asked to change a job that is not queued"
+  if job ≥ slots then refuse "asked to change a job outside the slot table"
   poke (r.card + slotsAt + job.toUInt64 * slotBytes + 128) groups.toUInt32
 
 /-- Queues one job: the program at `code`, in `groups` groups of threads, over the arrays given (each

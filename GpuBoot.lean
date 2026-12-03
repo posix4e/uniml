@@ -43,12 +43,17 @@ def signatureNames : String × String := (".fwsignature_gh100", ".fwsignature_cc
 structure Loading where
   /-- How many bytes are to come in all. -/
   bytes : Nat
-  /-- Shared memory they arrive in, and how much of it is filled. -/
+  /-- Confidential mode: bytes accumulate in private guest memory and move by copy-engine decrypt. -/
+  hidden : Bool := false
+  /-- Shared memory they arrive in (ordinary mode), and how much of it is filled. -/
   staging : UInt64
   staged : Nat := 0
+  /-- Private chunk buffer (confidential mode), and its size. -/
+  buf : ByteArray := ByteArray.empty
+  chunkBytes : Nat := 16 <<< 20
   /-- How many are in card memory. -/
   moved : Nat := 0
-  /-- Where the program that moves them is. -/
+  /-- Where the program that moves them is (ordinary mode). -/
   copy : UInt64
   hash : Uniml.Sha256.Stream := {}
   began : UInt64
@@ -69,6 +74,7 @@ structure Machine where
   /-- What work on the card is done against, once a channel is up. -/
   world : Option World := none
   runner : Option Runner := none
+  copier : Option Copier := none
   loading : Option Loading := none
   /-- The weights in card memory: how many bytes, and their hash. -/
   weights : Option (Nat × ByteArray) := none
@@ -226,33 +232,36 @@ def programTrial (runner : Runner) (copier : Copier) (ticksAMilli : UInt64) : Jo
   return (runner, copier, told)
 
 /-- The copy engine on a channel of its own beside the runner's: bytes put in card memory are
-brought out by it and are the same. -/
+brought out by it and are the same. In confidential mode they go in by copy-engine decrypt too. -/
 def copyTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Copier × String) := do
   let hidden := (← get).carrier.isSome
   let before ← Efi.millis
-  let copier ← Copier.fresh runner.channel runner.engine 3 copyAt
+  let mut copier ← Copier.fresh runner.channel runner.engine 3 copyAt
   let made := (← Efi.millis) - before
   let bytes := 16384
   let kept ← grab bytes
-  runner.channel.session.space.map (copyAt + 0x400000) kept bytes
+  let keptAt := copyAt + 0x800000
+  runner.channel.session.space.map keptAt kept bytes
   discard <| runner.channel.session.space.flush
   let pattern := ByteArray.mk ((Array.range bytes).map fun i => (i * 7 + 3).toUInt8)
-  Runner.put kept pattern
-  let mut copier := copier
+  if hidden then
+    copier ← copier.send keptAt pattern
+  else
+    Runner.put kept pattern
   let mut times := ""
   -- Twice: the second time the card's count of what it has enciphered has moved on.
   for _ in [0:2] do
     let before ← Hw.ticks
-    let (c, got) ← copier.bring (copyAt + 0x400000) bytes
+    let (c, got) ← copier.bring keptAt bytes
     copier := c
     if got != pattern then refuse s!"the copy engine brought out other bytes than were put in: {shown (got.extract 0 16)}"
     if ticksAMilli != 0 then times := times ++ s!" {((← Hw.ticks) - before) * 1000 / ticksAMilli}"
-  return (copier, s!"a copy channel made in {made} ms; the copy engine brought {bytes} bytes out of card memory{if hidden then ", enciphered on the way and opened here," else ""} twice, in{times} microseconds\n")
+  return (copier, s!"a copy channel made in {made} ms; the copy engine brought {bytes} bytes out of card memory{if hidden then ", enciphered in and out," else ""} twice, in{times} microseconds\n")
 
 /-- A channel on the started card, and things sent down it: a list of commands that does nothing,
 one that has the card's compute engine write sixteen bytes we chose into memory we share with it,
-and three compiled programs. What is left is a runner ready for more. -/
-def channelTrial (running : Running) : Job (Runner × String) := do
+and three compiled programs. What is left is a runner and a copier ready for more. -/
+def channelTrial (running : Running) : Job (Runner × Copier × String) := do
   let mut told := ""
   -- How fast card memory is through the opening in the registers.
   let before ← Efi.millis
@@ -271,7 +280,7 @@ def channelTrial (running : Running) : Job (Runner × String) := do
   let ticksAMilli := if spent ≥ 20 then spentTicks / spent else 0
   told := told ++ s!"the engine's starting state worked out in {spent} ms\n"
   let before ← Efi.millis
-  let channel ← Channel.fresh engine 2 2 ringAt stateAt
+  let channel ← Channel.fresh engine 2 2 ringAt stateAt 4096
   told := told ++ s!"a channel made in {(← Efi.millis) - before} ms\n"
   let list ← lend 0x10000
   channel.session.space.map trialAt list.at_ 0x10000 (system := list.system)
@@ -307,8 +316,8 @@ def channelTrial (running : Running) : Job (Runner × String) := do
     refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
   told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into {if hidden then "card memory" else "shared memory"}, in {took} ms\n"
   let (copier, copied) ← copyTrial runner ticksAMilli
-  let (runner, _, more) ← programTrial runner copier ticksAMilli
-  return (runner, told ++ copied ++ more)
+  let (runner, copier, more) ← programTrial runner copier ticksAMilli
+  return (runner, copier, told ++ copied ++ more)
 
 /-- In confidential mode: what of card memory can be reached, and how. -/
 def hiddenTrial : Job String := do
@@ -361,16 +370,16 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
     let some (before, world) := first
       | return (m, "FAILED: card memory by way of the firmware\nthe steps before it are on the guest's console\n")
     try
-      let ((runner, told), world) ← (channelTrial running).run world
+      let ((runner, copier, told), world) ← (channelTrial running).run world
       say s!"gpu-boot: {told}"
-      return ({ m with world := some world, runner := some runner }, before ++ told)
+      return ({ m with world := some world, runner := some runner, copier := some copier }, before ++ told)
     catch e =>
       tell s!"FAILED: {words e}"
       return ({ m with world := some world }, before ++ s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
   try
-    let ((runner, told), world) ← (channelTrial running).run world
+    let ((runner, copier, told), world) ← (channelTrial running).run world
     say s!"gpu-boot: {told}"
-    return ({ m with world := some world, runner := some runner }, told)
+    return ({ m with world := some world, runner := some runner, copier := some copier }, told)
   catch e =>
     tell s!"FAILED: {words e}"
     return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
@@ -381,23 +390,44 @@ def Machine.work {α : Type} (m : Machine) (action : Runner → Job (Runner × �
   let ((runner, answer), world) ← (action runner).run world
   return ({ m with world := some world, runner := some runner }, answer)
 
-/-- Makes ready to take `bytes` of a model's weights: card memory for them, mapped, and shared memory
-they arrive in on their way there. -/
+/-- Runs work on the card with both the compute runner and copy engine, keeping what both changed. -/
+def Machine.workCopy {α : Type} (m : Machine) (action : Runner → Option Copier → Job (Runner × Option Copier × α)) :
+    IO (Machine × α) := do
+  let (some world, some runner) := (m.world, m.runner) | fail "no channel has been set up"
+  let ((runner, copier, answer), world) ← (action runner m.copier).run world
+  return ({ m with world := some world, runner := some runner, copier }, answer)
+
+/-- Makes ready to take `bytes` of a model's weights: card memory for them, mapped, and either
+shared staging memory (ordinary mode) or a private chunk buffer for copy-engine decrypt. -/
 def weightsBegin (m : Machine) (bytes : Nat) : IO Machine := do
   if m.weights.isSome || m.loading.isSome then fail "weights have been sent once already on this start"
-  let (m, (staging, copy)) ← m.work fun runner => do
+  let (m, (hidden, staging, copy, chunkBytes)) ← m.workCopy fun runner copier => do
+    let hidden := (← get).carrier.isSome
     let card ← grab (roundUp bytes 0x200000) 0x200000 false
     if largePages then runner.channel.session.space.mapLarge weightsAt card bytes
     else runner.channel.session.space.map weightsAt card bytes
+    if hidden then
+      let some c := copier | refuse "no copy engine has been set up"
+      discard <| runner.channel.session.space.flush
+      return (runner, some c, (true, 0, 0, c.room))
     let staging ← share stagingBytes
     runner.channel.session.space.map stagingAt staging stagingBytes (system := true)
     discard <| runner.channel.session.space.flush
     let (runner, copy) ← runner.load Programs.copy
-    return (runner, (staging, copy))
-  return { m with loading := some { bytes, staging, copy, began := ← Efi.millis } }
+    return (runner, copier, (false, staging, copy, stagingBytes))
+  let buf := if hidden then ByteArray.emptyWithCapacity chunkBytes else ByteArray.empty
+  return { m with loading := some { bytes, hidden, staging, buf, chunkBytes, copy, began := ← Efi.millis } }
 
 /-- Moves what has been staged into card memory behind what is already there. -/
 def weightsMove (m : Machine) (l : Loading) : IO (Machine × Loading) := do
+  if l.hidden then
+    if l.buf.isEmpty then return (m, l)
+    let len := l.buf.size
+    let (m, _) ← m.workCopy fun runner copier => do
+      let some c := copier | refuse "no copy engine has been set up"
+      let c ← c.send (weightsAt + l.moved.toUInt64) l.buf
+      return (runner, some c, ())
+    return (m, { l with moved := l.moved + len, buf := ByteArray.emptyWithCapacity l.chunkBytes })
   if l.staged == 0 then return (m, l)
   let (m, _) ← m.work fun runner => do
     let runner ← runner.add Programs.copy l.copy (roundUp l.staged 256 / 256)
@@ -411,6 +441,17 @@ def weightsTake (m : Machine) (l : Loading) (bytes : ByteArray) (at_ size : Nat)
   let mut l := l
   let mut at_ := at_
   let mut left := size
+  if l.hidden then
+    for _ in [0:size / l.chunkBytes + 2] do
+      if left == 0 then break
+      let take := min left (l.chunkBytes - l.buf.size)
+      let part := if at_ == 0 && take == bytes.size then bytes else bytes.extract at_ (at_ + take)
+      l := { l with buf := l.buf ++ part }
+      at_ := at_ + take
+      left := left - take
+      if l.buf.size == l.chunkBytes then (m, l) ← weightsMove m l
+    let piece := if size == bytes.size then bytes else bytes.extract (at_ - size) at_
+    return (m, { l with hash := l.hash.take piece })
   for _ in [0:size / stagingBytes + 2] do
     if left == 0 then break
     let take := min left (stagingBytes - l.staged)
@@ -432,16 +473,28 @@ def weightsEnd (m : Machine) (l : Loading) : IO (Machine × String) := do
   let mut m := m
   let mut back : Uniml.Sha256.Stream := {}
   let mut done := 0
-  for _ in [0:l.bytes / stagingBytes + 1] do
-    if done ≥ l.bytes then break
-    let take := min stagingBytes (l.bytes - done)
-    let (m', _) ← m.work fun runner => do
-      let runner ← runner.add Programs.copy l.copy (roundUp take 256 / 256)
-        #[(weightsAt + done.toUInt64, take), (stagingAt, take)]
-      return (← runner.go, ())
-    m := m'
-    back := back.take (← Hw.load l.staging take.toUSize)
-    done := done + take
+  if l.hidden then
+    for _ in [0:l.bytes / l.chunkBytes + 1] do
+      if done ≥ l.bytes then break
+      let take := min l.chunkBytes (l.bytes - done)
+      let (m', brought) ← m.workCopy fun runner copier => do
+        let some c := copier | refuse "no copy engine has been set up"
+        let (c, got) ← c.bring (weightsAt + done.toUInt64) take (ms := 5000)
+        return (runner, some c, got)
+      m := m'
+      back := back.take brought
+      done := done + take
+  else
+    for _ in [0:l.bytes / stagingBytes + 1] do
+      if done ≥ l.bytes then break
+      let take := min stagingBytes (l.bytes - done)
+      let (m', _) ← m.work fun runner => do
+        let runner ← runner.add Programs.copy l.copy (roundUp take 256 / 256)
+          #[(weightsAt + done.toUInt64, take), (stagingAt, take)]
+        return (← runner.go, ())
+      m := m'
+      back := back.take (← Hw.load l.staging take.toUSize)
+      done := done + take
   let read := (← Efi.millis) - before
   let same := back.done == hash
   let megabytes := l.bytes >>> 20
@@ -485,25 +538,18 @@ def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool
   let before ← Efi.millis
   let startTicks ← Hw.ticks
   let startSpent := match m.runner with | some runner => runner.spent | none => #[0, 0, 0]
-  let (m, (model, first)) ← m.work fun runner => do
-    let (runner, model, out) ← model.answer runner prompt 1 stop
-    return (runner, (model, out))
+  let (m, (model, first)) ← m.workCopy fun runner copier => do
+    let (runner, copier, model, tok) ← model.promptFirst runner copier prompt
+    return (runner, copier, (model, tok))
   let middle ← Efi.millis
-  let mut out := first
+  let mut out : Array UInt32 := if count == 0 || stop first then #[] else #[first]
   let mut m := m
   let mut model := model
-  if first.size == 1 && count > 1 then
-    let (m', (model', more)) ← m.work fun runner => do
-      let mut runner := runner
-      let mut model := model
-      let mut more : Array UInt32 := #[]
-      for _ in [1:count] do
-        let (r, md, picked) ← model.step runner none true
-        runner := r
-        model := md
-        if stop picked then break
-        more := more.push picked
-      return (runner, (model, more))
+  if out.size == 1 && count > 1 then
+    let batch := if through then Qwen.maxBatch else 16
+    let (m', (model', more)) ← m.workCopy fun runner copier => do
+      let (runner, copier, model, more) ← model.generateMore runner copier (count - 1) stop batch
+      return (runner, copier, (model, more))
     m := m'
     model := model'
     out := out ++ more
@@ -645,7 +691,7 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     if u.kind == 'w'.toUInt8 then
       let some l := m.loading | return (m, none, said ++ "no weights are expected\n")
       try
-        let (m', l) ← weightsTake m l bytes 0 take
+        let (m', l) ← weightsTake { m with loading := none } l bytes 0 take
         m := { m' with loading := some l }
         if u.got + take == u.want then
           let (m', told) ← weightsEnd m l

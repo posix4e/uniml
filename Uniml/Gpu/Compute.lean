@@ -76,10 +76,21 @@ what was at an address before the guest or an earlier job changed it. Mesa's dri
 at every barrier between two jobs. -/
 def computeForget : Array UInt32 := #[commands computeSlot 0x1698 1, 0x1010]
 
+/-- The command that has the engine forget what its threads have read from memory, keeping its
+constant-buffer cache: for a fixed sequence of jobs whose array tables do not change. -/
+def computeForgetGlobal : Array UInt32 := #[commands computeSlot 0x1698 1, 0x0010]
+
 /-- The commands that launch the job described at `description`, a multiple of 256, after having the
 engine forget what it remembers. -/
 def computeLaunch (description : UInt64) : Array UInt32 :=
   computeForget ++
+  #[command computeSlot 0x0298 0,
+    commands computeSlot 0x02b4 1, (description >>> 8).toUInt32,
+    command computeSlot 0x02c0 3]
+
+/-- As `computeLaunch`, keeping the constant-buffer cache. -/
+def computeLaunchFast (description : UInt64) : Array UInt32 :=
+  computeForgetGlobal ++
   #[command computeSlot 0x0298 0,
     commands computeSlot 0x02b4 1, (description >>> 8).toUInt32,
     command computeSlot 0x02c0 3]

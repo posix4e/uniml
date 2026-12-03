@@ -18,24 +18,21 @@ on an H100 with firmware 570.144 on 2026-12-03 (`TODO.md` has the runs); none of
 published source.
 
 - Setting works, a megabyte a request.
-- Reading spoils what it reads: the bytes are left enciphered in card memory, so a second read
-  gives what crossed the first time.
-- Writing works for any size to pages nothing has crossed to or from before. To a page something
-  has crossed before, small writes work again and again (up to 216 bytes seen), and a large one
-  (2,048 bytes and more seen) is refused as not opening under the key, after which the firmware
-  answers nothing more.
-- The firmware reads beneath the card's cache. What a program has just written is not all there
-  for it until the card has been idle a while: wrong at 100 ms, right at 250 ms.
+- Reading spoils what it reads: the firmware enciphers in place in card memory before copying to
+  shared memory, so a second read gives what crossed the first time.
+- Card-memory surfaces must pass `cpuCacheAttrib = 1` (uncached); leaving it 0 (cached) maps card
+  memory through the firmware's cached window, where stale cache lines fail AES-GCM verification
+  with status `0x25` on writes to previously touched pages.
 
-So in that mode this side never reads back what it wrote. `peek` and `poke` work on copies of
-whole pages kept on this side, which start as zeros because every page handed out is set to zero
-first. Only the bytes that changed are sent (`settle`, `cardPut`), before the next thing the card
-could notice: a request to the firmware, or `settle` called outright before a register is written
-that sets the card going. What the card itself writes can be read once, after a wait.
+So in that mode this side never reads back what it wrote by way of the firmware. `peek` and `poke`
+work on copies of whole pages kept on this side, which start as zeros because every page handed out
+is set to zero first. Only the bytes that changed are sent (`settle`, `cardPut`), before the next
+thing the card could notice: a request to the firmware, or `settle` called outright before a
+register is written that sets the card going. Bulk transfers and results use the enciphering copy
+engine (`Uniml.Gpu.Copy`).
 -/
 import Uniml.Gpu.Start
 import Std.Data.HashMap
-import Std.Data.HashSet
 
 namespace Uniml.Gpu
 
@@ -77,8 +74,6 @@ structure World where
   kept : Std.HashMap UInt64 ByteArray := {}
   /-- For each page written and not yet sent: from which byte of it to which. -/
   unsent : Std.HashMap UInt64 (Nat × Nat) := {}
-  /-- Pages that bytes have crossed to or from by way of the firmware. -/
-  crossed : Std.HashSet UInt64 := {}
   /-- In confidential mode: stretches set to zero, start and end. A page in one that this side
   has no copy of is zeros. -/
   cleared : Array (UInt64 × UInt64) := #[]
@@ -138,7 +133,7 @@ def controlNow (client object command : UInt32) (parameters : ByteArray) : Job B
 card memory (2) or this machine's (1). -/
 def carry (k : Carrier) (source target : UInt64 × UInt32) (bytes : Nat) (tag : ByteArray) (set_ : Option UInt32 := none) : Job ByteArray := do
   let place (p : UInt64 × UInt32) : ByteArray :=
-    set32 (set64 (set64 (zeros 0x20) 0x00 p.1) 0x08 bytes.toUInt64) 0x18 p.2
+    set32 (set32 (set64 (set64 (zeros 0x20) 0x00 p.1) 0x08 bytes.toUInt64) 0x18 p.2) 0x1c (if p.2 == 2 then 1 else 0)
   let mut last := set64 (zeros 16) 0 bytes.toUInt64
   match set_ with
   | some value => last := set32 (set32 last 8 value) 12 1
@@ -147,18 +142,16 @@ def carry (k : Carrier) (source target : UInt64 × UInt32) (bytes : Nat) (tag : 
   if (← get).traced then
     let what := if set_.isSome then "set" else if source.2 == 2 then "read" else "write"
     tell s!"card memory: {what} {bytes} bytes at {hex (if source.2 == 2 then source.1 else target.1).toNat} (sent {k.sent}, received {k.received})"
-  controlNow k.client k.subdevice 0x20800afa b
-
-/-- Notes that bytes cross to or from these pages. -/
-def cross (address : UInt64) (bytes : Nat) : Job Unit := do
-  if bytes == 0 then return
-  let first := address >>> 12
-  let last := (address + bytes.toUInt64 - 1) >>> 12
-  modify fun w => { w with crossed := (List.range (last - first + 1).toNat).foldl (fun s i => s.insert (first + i.toUInt64)) w.crossed }
+  try
+    controlNow k.client k.subdevice 0x20800afa b
+  catch e =>
+    let what := if set_.isSome then "set" else if source.2 == 2 then "read" else "write"
+    let addr := if source.2 == 2 then source.1 else target.1
+    tell s!"card memory FAILED: {what} {bytes} bytes at {hex addr.toNat} (sent {k.sent}, received {k.received})"
+    throw e
 
 /-- Writes `bytes` to card memory at `address` in one request, as they are given. See `cardPut`. -/
 def cardWrite (address : UInt64) (bytes : ByteArray) : Job Unit := do
-  cross address bytes.size
   let w ← get
   let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
   if bytes.size > k.room then refuse "more bytes than cross in one request"
@@ -169,7 +162,6 @@ def cardWrite (address : UInt64) (bytes : ByteArray) : Job Unit := do
 
 /-- Reads `bytes` bytes of card memory at `address`: what they are, and how they crossed. -/
 def cardReadBoth (address : UInt64) (bytes : Nat) : Job (ByteArray × ByteArray) := do
-  cross address bytes
   let w ← get
   let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
   if bytes > k.room then refuse "more bytes than cross in one request"
@@ -190,32 +182,14 @@ def cardSet (address : UInt64) (bytes : Nat) (value : UInt32) : Job Unit := do
   let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
   discard <| carry k (0, 0) (address, 2) bytes (zeros 16) (some value)
 
-/-- The most bytes written at once to a page that something has crossed to or from before. -/
-def smallWrite : Nat := 128
-
-/-- Writes `bytes` to card memory at `address`, in as many requests as it takes to keep clear of
-the firmware's trap: whole pages together where nothing has crossed to or from them before, and
-otherwise small pieces. -/
+/-- Writes `bytes` to card memory at `address`, in chunks of at most `k.room` (1 MiB). -/
 def cardPut (address : UInt64) (bytes : ByteArray) : Job Unit := do
   let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
   let mut at_ := 0
-  for _ in [0:bytes.size / smallWrite + 2] do
+  for _ in [0:bytes.size / k.room + 2] do
     if at_ ≥ bytes.size then break
-    let here := address + at_.toUInt64
-    let within := (here &&& 0xfff).toNat
-    let left := bytes.size - at_
-    let crossed := (← get).crossed
-    let mut take := min left (min (4096 - within) smallWrite)
-    if within == 0 && left ≥ 4096 && !crossed.contains (here >>> 12) then
-      let mut pages := 1
-      for _ in [0:min left k.room / 4096] do
-        if (pages + 1) * 4096 > min left k.room || crossed.contains ((here >>> 12) + pages.toUInt64) then break
-        pages := pages + 1
-      take := pages * 4096
-    else if !crossed.contains (here >>> 12) then
-      -- The first crossing of this page: all of what goes to it, in one piece.
-      take := min left (4096 - within)
-    cardWrite here (bytes.extract at_ (at_ + take))
+    let take := min (bytes.size - at_) k.room
+    cardWrite (address + at_.toUInt64) (bytes.extract at_ (at_ + take))
     at_ := at_ + take
 
 /-- Sends the card what was written on this side and not yet sent: of each page, the bytes from

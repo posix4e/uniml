@@ -282,6 +282,52 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **Qwen3-0.6B runs end-to-end in confidential mode from the unikernel, past 333 tokens a second.**
+  2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
+  10de:2321), two consecutive starts: `bash /data/gpu-trial/cc-qwen-try.sh 75 240 "Explain in three sentences why the sky is blue."`
+  and `bash /data/gpu-trial/cc-qwen-try.sh 76 120 "Explain in three sentences why the sky is blue."`
+  (`CC mode is off` verified afterwards on both).
+  - What changed (`Uniml/Gpu/Copy.lean`, `Uniml/Gpu/Channel.lean`, `Uniml/Gpu/Rm.lean`,
+    `Uniml/Gpu/Compute.lean`, `Uniml/Gpu/Runner.lean`, `Uniml/Model/Qwen.lean`, `GpuBoot.lean`):
+    - `carry` (`0x20800afa`) now marks card-memory surfaces uncached (`cpuCacheAttrib = 1`),
+      matching NVIDIA's driver and avoiding stale firmware D-cache hits (`0x25` errors); `cardPut`
+      no longer needs 128-byte splitting on previously touched pages.
+    - Both the compute and copy channels place their method pages (`mthdbufMem`) in protected card
+      memory in confidential mode.
+    - `Copier.send` deciphers buffers from shared staging memory straight into protected card
+      memory (`0xc8b5` `SET_SECURE_COPY_MODE = 1`, `Lce00_h2d_user` with mask 0), confirmed by a
+      32-byte enciphered sentinel. Qwen's 1,192,431,616-byte weights stream in via 2 MiB chunks
+      and are read back encrypted via `Copier.bring` and hashed again.
+    - `Qwen.fresh` zeroes its 2 MiB small-array page, bakes static command lists (`body`, `all`,
+      per-position `0x005c` writes, per-slot `Programs.copy` token-save jobs) into card memory
+      once, flushes global-only caches (`0x0010`) between inner jobs while keeping `0x1010` on job
+      0, and buckets `att_scores` resizes to multiples of 256 positions (64 groups). Prompts run in
+      one `Channel.runMany` submission; generation batches up to 64 tokens (`through = true`) or 16
+      tokens (`through = false`) with one `Copier.bring` per batch.
+  - Confidential-mode numbers (runs 75 and 76, zero firmware asserts):
+    - `copyTrial`: 16,384 bytes enciphered in and out twice in 3,761 / 3,634 us (run 75) and
+      3,641 / 3,624 us (run 76). `programTrial`: all three shaders 4,096/4,096 right in 9.6 to
+      10.0 ms.
+    - Weights (1,192,431,616 B, SHA-256 `dd0a6884...a60e`): arrived and decrypted into protected
+      card memory in 20,031 ms (56 MiB/s, run 75) and 22,251 ms (51 MiB/s, run 76); read back
+      encrypted and hashed in 9,344 ms and 10,283 ms: the same both times.
+    - Model set up in 29 ms (run 75) and 34 ms (run 76).
+    - Reference prompt (23 ids in, 128 out): **128 of 128 PyTorch fp32 ids** (66 of 128 bf16) on
+      both starts; 127 generated tokens in 321 ms (**395 tokens a second**, run 75) and 359 ms
+      (**353 tokens a second**, run 76); cold first prompt 365 ms / 367 ms.
+    - Text prompt ("Explain in three sentences why the sky is blue.", second prompt on the same
+      start, `batch = 16`): sensible three-sentence Rayleigh-scattering answer; 23 prompt tokens in
+      50 ms (**460 tokens a second**, run 75) and 49 ms (**469 tokens a second**, run 76); 59
+      generated tokens in 148 ms (**398 tokens a second**, both runs).
+  - Ordinary-mode regression (`bash /data/gpu-trial/rebuild-try.sh 74` and `77`, 2026-12-03, same
+    machine): 128 of 128 PyTorch fp32 ids (66 of 128 bf16) on both starts; 179 prompt / **403
+    generated tokens a second** (run 74) and 179 prompt / **335 generated tokens a second** (run
+    77, copy channel 13 ms, `copyTrial` 42 / 34 us, model set up in 107 ms). `lake build`, `lake
+    exe crypto-check`, and `lake exe model-check` passed.
+  - Not run: long contexts past position 255 in confidential mode (triggering the `att_scores`
+    bucket resize); `askProved` (`'a'`) or sealed prompts/answers (`'k'`/`'e'`) in confidential
+    mode; folding the card's measurements and certificate chain into the quote; key rotation or
+    counter rollover; tampering with ciphertext/tags in transit.
 - **Results come out of confidential mode by the card's enciphering copy engine, with no wait.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
   10de:2321), `bash /data/gpu-trial/cc-build-run.sh 71 150` (`CC mode is off` verified afterwards).
@@ -442,7 +488,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 - The card's measurements held against anything: they are fetched and their signature checked,
   no more.
-- Qwen in confidential mode. Three small programs ran there; the model has not.
+- Qwen in confidential mode past position 255 (the reference prompt + 128 ids used 151 positions,
+  and the text prompt used 82; the `att_scores` bucket resize past 255 has not been triggered in
+  confidential mode).
 - In confidential mode: a second channel, a channel taken down, a program that faults.
 - A hidden message to the firmware that is wrong on purpose (a bit changed, one sent twice), to
   see that the firmware refuses it; and what our side does when one from the firmware does not
@@ -490,11 +538,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    and 633 with CUDA.
 3. Confidential mode from Lean. Done: the start with the mode's own images, the key exchange,
    the firmware up with every message to and from it hidden, the card's measurements fetched
-   and their signature checked, card memory reached by way of the firmware, the cipher made quick,
-   a compute channel and compiled programs launched and right, and results brought out by an
-   enciphering copy-engine channel behind the compute semaphore with no wait.
-   Next: Qwen in confidential mode (weights in via copy-engine decrypt or firmware transfer,
-   per-token work with minimal firmware round-trips and token read-out via the enciphering copy
-   engine, `mthdbufMem` moved into card memory); then the measurements, certificate chain and image
-   hash in the answer's quote, and question and answer sealed.
+   and their signature checked, card memory reached by way of the firmware (`cpuCacheAttrib = 1`),
+   the cipher made quick, a compute channel and compiled programs launched and right, enciphering
+   copy-engine transfer both ways (`Copier.send` and `Copier.bring`), `mthdbufMem` in card memory,
+   and Qwen3-0.6B running end-to-end with 128/128 PyTorch fp32 ids at 353 to 398 tokens a second.
+   Next: folding the card's measurements, certificate chain and firmware hash into the quote, and
+   sealing questions and answers end-to-end (`'k'`/`'e'`).
 4. Speed, against the tables above.

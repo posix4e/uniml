@@ -39,23 +39,29 @@ structure Copier where
   /-- Its list of commands, and where its channel sees it. -/
   list : Lent
   listAt : UInt64
-  /-- Shared memory for what it brings out, where its channel sees it, and how much it holds. After
-  it: sixteen bytes for a tag, a place for the nonce the card says it used, and a mark. -/
+  /-- A zeroed card-memory page used to confirm that a decrypt into card memory has finished. -/
+  sentinelAt : UInt64
+  /-- Shared memory for what it moves, where its channel sees it, and how much it holds. After it:
+  tag, nonce, mark, and a small trailer for decrypt confirmation. -/
   out : UInt64
   outAt : UInt64
   room : Nat
   mark : UInt32 := 0
-  /-- Confidential mode: the key and mask for opening what the card enciphers, the block the card's
-  nonces count from, and how many the card has made. -/
-  key : ByteArray := ByteArray.empty
-  mask : ByteArray := ByteArray.empty
+  /-- Confidential mode: keys and nonce masks for both directions (to the card and from it), the
+  block nonces count from, and how many operations have run in each direction. -/
+  inKey : ByteArray := ByteArray.empty
+  inMask : ByteArray := ByteArray.empty
+  outKey : ByteArray := ByteArray.empty
+  outMask : ByteArray := ByteArray.empty
   block : ByteArray := ByteArray.empty
+  sent : UInt32 := 0
   made : UInt32 := 0
 
 namespace Copier
 
-/-- A copy channel beside `work`, in its address space, which sees it in the 4 MiB from `at_`. -/
-def fresh (work : Channel) (e : Engine) (id : UInt32) (at_ : UInt64) (room : Nat := 0x100000) : Job Copier := do
+/-- A copy channel beside `work`, in its address space, which sees it from `at_` up (4 MiB with
+default `room` of 2 MiB). -/
+def fresh (work : Channel) (e : Engine) (id : UInt32) (at_ : UInt64) (room : Nat := 0x200000) : Job Copier := do
   let s := work.session
   let table ← control e.client e.subdevice 0x20801112 (zeros 3212)
   let mut found : Option UInt32 := none
@@ -64,10 +70,13 @@ def fresh (work : Channel) (e : Engine) (id : UInt32) (at_ : UInt64) (room : Nat
   let some runList := found | refuse "the firmware's table has no third copy engine"
   -- Confidential mode: set the physical-to-logical copy engine mapping so the firmware prepares
   -- the engines' key slots, then have it derive the engine's keys and return what it lays over nonces.
-  let mut key := ByteArray.empty
-  let mut mask := ByteArray.empty
+  let mut inKey := ByteArray.empty
+  let mut inMask := ByteArray.empty
+  let mut outKey := ByteArray.empty
+  let mut outMask := ByteArray.empty
   let mut counters : Option (ByteArray × ByteArray) := none
   let block := set32 (zeros 12) 4 1
+  let hidden := (← get).carrier.isSome
   if let some k := (← get).carrier then
     let mut map := zeros 156
     for i in [0:8] do map := set32 map (4 * i) (i + 2).toUInt32
@@ -79,8 +88,11 @@ def fresh (work : Channel) (e : Engine) (id : UInt32) (at_ : UInt64) (room : Nat
     map := set8 map 148 1
     discard <| control k.client k.subdevice 0x20802a0d map
     let masks ← control k.client k.subdevice 0x20800ae2 (set32 (zeros 76) 0 Copy.keyed)
-    key := k.named "Lce00_d2h_user"
-    mask := masks.extract 16 28
+    if masks.size < 28 then refuse s!"the firmware returned only {masks.size} bytes of copy-engine masks"
+    inKey := k.named "Lce00_h2d_user"
+    inMask := masks.extract 4 16
+    outKey := k.named "Lce00_d2h_user"
+    outMask := masks.extract 16 28
     counters := some (block, block)
   let entries : UInt32 := 1024
   let ring ← lend (entries.toNat * 8)
@@ -88,26 +100,29 @@ def fresh (work : Channel) (e : Engine) (id : UInt32) (at_ : UInt64) (room : Nat
   let list ← lend 0x1000
   let listAt := at_ + 0x10000
   s.space.map listAt list.at_ 0x1000 (system := list.system)
+  let sentinel ← grab 4096
+  let sentinelAt := at_ + 0x20000
+  s.space.map sentinelAt sentinel 4096
   let out ← share (room + 4096)
   Hw.store out (zeros (room + 4096))
   let outAt := at_ + 0x200000
   s.space.map outAt out (room + 4096) (system := true)
   discard <| s.space.flush
-  let methods ← share e.methods
+  let methods ← if hidden then grab e.methods else share e.methods
   let own ← grab 4096
   let user ← grab 4096
   -- A channel that enciphers has a page of shared memory the firmware writes its notes to.
   let notes ← if counters.isSome then share 4096 else pure 0
   if notes != 0 then Hw.store notes (zeros 4096)
   let handle ← s.channel e id true at_ entries own user methods (engine := Copy.engine)
-    (counters := counters) (notes := notes)
+    (counters := counters) (notes := notes) (methodsSystem := !hidden)
   discard <| control s.client handle 0xa06f0104 (set32 (zeros 4) 0 Copy.engine)
   discard <| control s.client handle 0xa06f0103 (set8 (zeros 2) 0 1)
   discard <| make s.client handle (0x00040000 ||| Copy.kind) Copy.kind (set32 (set32 (zeros 8) 0 1) 4 Copy.engine)
   let channel : Channel := { session := s, handle, id, user, ring, entries, bell := runList <<< 16 ||| id }
-  return { channel, engine := e, list, listAt, out, outAt, room, key, mask, block }
+  return { channel, engine := e, list, listAt, sentinelAt, out, outAt, room, inKey, inMask, outKey, outMask, block }
 
-/-- The nonce of the card's `count`th enciphering, before anything is laid over it. -/
+/-- The nonce of the `count`th operation in a direction, before its mask is laid over it. -/
 def nonce (c : Copier) (count : UInt32) : ByteArray := set32 c.block 0 count
 
 /-- Brings out `bytes` bytes that the channel sees at `from_`. `after`: a place in the address space
@@ -150,21 +165,89 @@ def bring (c : Copier) (from_ : UInt64) (bytes : Nat) (after : Option (UInt64 ×
       refuse s!"the copy engine did not finish in {ms} ms"
     return (c, ← Hw.load c.out bytes.toUSize)
   let count := c.made + 1
-  let nonce := ByteArray.mk ((Array.range 12).map fun i => (c.nonce count).get! i ^^^ c.mask.get! i)
+  let nonce := ByteArray.mk ((Array.range 12).map fun i => (c.nonce count).get! i ^^^ c.outMask.get! i)
   let until_ := (← Efi.millis).toNat + ms
   let mut seen := false
-  for _ in [0:ms * 1000] do
+  for _ in [0:ms * 1000000] do
     let tag ← Hw.load trailer 16
     if tag != zeros 16 then
       seen := true
       let bytes_ ← Hw.load c.out bytes.toUSize
-      if let some plain := Crypto.Quick.decrypt? c.key nonce ByteArray.empty bytes_ tag then
+      if let some plain := Crypto.Quick.decrypt? c.outKey nonce ByteArray.empty bytes_ tag then
         return ({ c with made := count }, plain)
     if (← Efi.millis).toNat ≥ until_ then break
     Hw.pause
   discard <| heard
   if !seen then refuse s!"the copy engine wrote no tag in {ms} ms"
-  refuse s!"what the copy engine enciphered does not open: tag {shown (← Hw.load trailer 16)}, the nonce it says it used {shown (← Hw.load (trailer + 32) 12)}, ours {shown (c.nonce count)}, laid over with {shown c.mask}"
+  refuse s!"what the copy engine enciphered does not open: tag {shown (← Hw.load trailer 16)}, the nonce it says it used {shown (← Hw.load (trailer + 32) 12)}, ours {shown (c.nonce count)}, laid over with {shown c.outMask}"
+
+/-- Sends `plain` into card memory at `to_` (an address in the channel's space). In confidential mode
+this side enciphers `plain` into shared memory and the copy engine deciphers it straight into card
+memory, followed by a 32-byte enciphered sentinel that confirms completion and channel health. -/
+def send (c : Copier) (to_ : UInt64) (plain : ByteArray) (ms : Nat := 5000) : Job Copier := do
+  let bytes := plain.size
+  if bytes == 0 || bytes > c.room || bytes % 32 != 0 || to_ % 32 != 0 then
+    refuse s!"the copy engine is asked to send {bytes} bytes to {hex to_.toNat}"
+  let hidden := (← get).carrier.isSome
+  let tagAt := c.outAt + c.room.toUInt64
+  let markAt := tagAt + 64
+  let sentOutAt := tagAt + 128
+  let sentTagAt := tagAt + 160
+  let sentNonceAt := tagAt + 192
+  let trailer := c.out + c.room.toUInt64
+  let two (a : UInt64) : Array UInt32 := #[(a >>> 32).toUInt32, a.toUInt32]
+  let host (place : UInt64) (value how : UInt32) : Array UInt32 :=
+    #[commands 0 0x005c 5, place.toUInt32 &&& 0xfffffffc, (place >>> 32).toUInt32, value, 0, how]
+  let mark := c.mark + 1
+  if !hidden then
+    Hw.store c.out plain
+    Hw.store (trailer + 64) (zeros 4)
+    let words : Array UInt32 :=
+      #[commands Copy.slot 0x0000 1, Copy.kind,
+        commands Copy.slot 0x0400 4] ++ two c.outAt ++ two to_
+      ++ #[commands Copy.slot 0x0418 1, bytes.toUInt32, commands Copy.slot 0x0300 1, 0x04000186]
+      ++ host markAt mark 0x00100001
+    c.list.store 0 (words.foldl push32 ByteArray.empty)
+    let channel ← c.channel.run c.engine c.listAt words.size
+    if !(← waitFor ms do return (← Hw.load32 (trailer + 64)) == mark) then
+      discard <| heard
+      refuse s!"the copy engine did not finish sending in {ms} ms"
+    return { c with channel, mark }
+  let inCount := c.sent + 1
+  let inNonce := ByteArray.mk ((Array.range 12).map fun i => (c.nonce inCount).get! i ^^^ c.inMask.get! i)
+  let (hiddenBytes, tag) := Crypto.Quick.encrypt c.inKey inNonce ByteArray.empty plain
+  Hw.store c.out hiddenBytes
+  Hw.store trailer tag
+  Hw.store (trailer + 128) (zeros 96)
+  let words : Array UInt32 :=
+    #[commands Copy.slot 0x0000 1, Copy.kind,
+      commands Copy.slot 0x0500 1, 1,
+      commands Copy.slot 0x0514 2] ++ two tagAt
+    ++ #[commands Copy.slot 0x0400 4] ++ two c.outAt ++ two to_
+    ++ #[commands Copy.slot 0x0418 1, bytes.toUInt32, commands Copy.slot 0x0300 1, 0x04100186,
+         commands Copy.slot 0x0500 1, 0,
+         commands Copy.slot 0x0530 4] ++ two sentTagAt ++ two sentNonceAt
+    ++ #[commands Copy.slot 0x0400 4] ++ two c.sentinelAt ++ two sentOutAt
+    ++ #[commands Copy.slot 0x0418 1, 32, commands Copy.slot 0x0300 1, 0x04100186]
+  c.list.store 0 (words.foldl push32 ByteArray.empty)
+  let channel ← c.channel.run c.engine c.listAt words.size
+  let outCount := c.made + 1
+  let outNonce := ByteArray.mk ((Array.range 12).map fun i => (c.nonce outCount).get! i ^^^ c.outMask.get! i)
+  let until_ := (← Efi.millis).toNat + ms
+  let mut seen := false
+  for _ in [0:ms * 1000000] do
+    let sTag ← Hw.load (trailer + 160) 16
+    if sTag != zeros 16 then
+      seen := true
+      let sBytes ← Hw.load (trailer + 128) 32
+      if let some sPlain := Crypto.Quick.decrypt? c.outKey outNonce ByteArray.empty sBytes sTag then
+        if sPlain != zeros 32 then refuse "the copy engine's sentinel after decrypt was not zero"
+        return { c with channel, mark, sent := inCount, made := outCount }
+    if (← Efi.millis).toNat ≥ until_ then break
+    Hw.pause
+  discard <| heard
+  if !seen then refuse s!"the copy engine did not confirm decrypt in {ms} ms"
+  refuse s!"the copy engine's sentinel after decrypt did not open (tag {shown (← Hw.load (trailer + 160) 16)})"
 
 end Copier
 

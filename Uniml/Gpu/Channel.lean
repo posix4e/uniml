@@ -115,7 +115,7 @@ the firmware may write its notes about the channel to. -/
 def Session.channel (s : Session) (e : Engine) (id : UInt32) (privileged : Bool)
     (ring : UInt64) (entries : UInt32) (own user methods : UInt64)
     (engine : UInt32 := 1) (counters : Option (ByteArray × ByteArray) := none)
-    (notes : UInt64 := 0) : Job UInt32 := do
+    (notes : UInt64 := 0) (methodsSystem : Bool := true) : Job UInt32 := do
   let handle := 0xf1f00000 + id
   let mut p := zeros 368
   p := set64 p 8 ring
@@ -135,7 +135,7 @@ def Session.channel (s : Session) (e : Engine) (id : UInt32) (privileged : Bool)
   p := piece p 144 own 4096 2 1
   p := piece p 168 user 0x200 2 1
   p := piece p 192 own 0x200 2 1
-  p := piece p 216 methods e.methods 1 0
+  p := piece p 216 methods e.methods (if methodsSystem then 1 else 2) (if methodsSystem then 0 else 1)
   let baseFlags : UInt32 := if privileged then 0x15 else 0x14
   p := set32 p 244 (if notes != 0 then baseFlags ||| 0x8 else baseFlags)
   -- A page of shared memory the firmware writes its notes about the channel to.
@@ -226,25 +226,34 @@ def Channel.fresh (e : Engine) (number id : UInt32) (ringAt stateAt : UInt64) (e
   let session ← Session.fresh number true
   let ring ← lend (entries.toNat * 8)
   session.space.map ringAt ring.at_ (entries.toNat * 8) (system := ring.system)
-  let methods ← share e.methods
+  let hidden := (← get).carrier.isSome
+  let methods ← if hidden then grab e.methods else share e.methods
   let own ← grab 4096
   let user ← grab 4096
   discard <| session.space.flush
-  let handle ← session.channel e id false ringAt entries own user methods
+  let handle ← session.channel e id false ringAt entries own user methods (methodsSystem := !hidden)
   discard <| control session.client handle 0xa06f0104 (set32 (zeros 4) 0 1)
   discard <| control session.client handle 0xa06f0103 (set8 (zeros 2) 0 1)
   discard <| session.state e handle false stateAt
   return { session, handle, id, user, ring, entries, bell := e.list <<< 16 ||| id }
 
-/-- Has the channel run the commands at `at_` in its address space, `words` of them, and waits until
-the card has taken them from the ring. Taken is not done: what the commands do is seen by its
-results. -/
-def Channel.run (c : Channel) (_ : Engine) (at_ : UInt64) (words : Nat) (ms : Nat := 2000) : Job Channel := do
+/-- Has the channel run a sequence of command lists (each an address in its address space and a
+word count), with one write of the put pointer and one doorbell ring. -/
+def Channel.runMany (c : Channel) (_ : Engine) (lists : Array (UInt64 × Nat)) (ms : Nat := 20000) : Job Channel := do
+  if lists.isEmpty then return c
+  if lists.size ≥ c.entries.toNat then refuse "more command lists than fit in the channel's ring"
   let card := (← get).card
-  let slot := (c.put * 8).toNat
-  c.ring.store slot (push32 (push32 ByteArray.empty (at_.toUInt32 &&& 0xfffffffc))
-    ((at_ >>> 32).toUInt32 ||| words.toUInt32 <<< 10))
-  let put := (c.put + 1) % c.entries
+  let start := c.put.toNat
+  let first := min lists.size (c.entries.toNat - start)
+  let pack (from_ count : Nat) : ByteArray := Id.run do
+    let mut b := ByteArray.emptyWithCapacity (count * 8)
+    for i in [0:count] do
+      let (at_, words) := lists[from_ + i]!
+      b := push32 (push32 b (at_.toUInt32 &&& 0xfffffffc)) ((at_ >>> 32).toUInt32 ||| words.toUInt32 <<< 10)
+    return b
+  c.ring.store (start * 8) (pack 0 first)
+  if first < lists.size then c.ring.store 0 (pack first (lists.size - first))
+  let put := (c.put + lists.size.toUInt32) % c.entries
   -- The card writes this page too: only these four bytes go.
   pokeNow (c.user + 0x8c) put
   -- In confidential mode what else was written is still on this side: it goes before the bell.
@@ -258,6 +267,12 @@ def Channel.run (c : Channel) (_ : Engine) (at_ : UInt64) (words : Nat) (ms : Na
   if !taken then
     refuse s!"the card did not take the commands: it is at {← peek (c.user + 0x88)} of {put}"
   return { c with put }
+
+/-- Has the channel run the commands at `at_` in its address space, `words` of them, and waits until
+the card has taken them from the ring. Taken is not done: what the commands do is seen by its
+results. -/
+def Channel.run (c : Channel) (e : Engine) (at_ : UInt64) (words : Nat) (ms : Nat := 2000) : Job Channel :=
+  c.runMany e #[(at_, words)] ms
 
 /-- The word that starts `count` commands to a class bound at `slot`, numbered from `method` up. -/
 def commands (slot : UInt32) (method : UInt32) (count : Nat) : UInt32 :=
