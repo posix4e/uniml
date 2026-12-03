@@ -55,6 +55,8 @@ structure Carrier where
   /-- Shared memory the bytes cross in, and how much of it there is. -/
   staging : UInt64
   room : Nat
+  /-- The key NVIDIA's scheme makes from the exchange's secret for a name. -/
+  named : String → ByteArray := fun _ => ByteArray.empty
 
 /-- What work on a started card is done against. -/
 structure World where
@@ -97,8 +99,10 @@ def callNow (function : UInt32) (body : ByteArray) (ms : Nat := 4000) : Job Mess
   let w ← get
   let queues ← w.queues.push w.card function body
   set { w with queues }
-  let (answer, queues) ← await queues function ms w.say
+  -- The answer is taken off the queue and our place in it kept before a refusal is raised.
+  let (answer, queues) ← await queues function ms w.say (strict := false)
   set { w with queues }
+  if answer.result != 0 then refuse s!"firmware: request {function} failed with {hex answer.result.toNat}"
   return answer
 
 /-- Says whatever the firmware has sent unasked: its notes, and its word of anything gone wrong on

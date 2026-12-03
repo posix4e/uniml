@@ -1,5 +1,6 @@
 import Uniml.Gpu.Start
 import Uniml.Gpu.Runner
+import Uniml.Gpu.Copy
 import Uniml.Gpu.Programs
 import Uniml.Sha256Stream
 import Uniml.Model.Qwen
@@ -163,6 +164,7 @@ def stateAt : UInt64 := 0x40000000
 def roomAt : UInt64 := 0x1000000000
 def stagingAt : UInt64 := 0x1100000000
 def arraysAt : UInt64 := 0x1200000000
+def copyAt : UInt64 := 0x1300000000
 def weightsAt : UInt64 := 0x2000000000
 
 /-- Whether the weights are mapped in pages of 2 MiB. -/
@@ -173,7 +175,7 @@ def stagingBytes : Nat := 16 <<< 20
 
 /-- Three compiled programs run on the card, each over 4,096 numbers in memory shared with it, and
 every number each writes checked against what it should be. -/
-def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × String) := do
+def programTrial (runner : Runner) (copier : Copier) (ticksAMilli : UInt64) : Job (Runner × Copier × String) := do
   let count := 4096
   let bytes := 4 * count
   -- The numbers, then a stretch for each program to write to: in confidential mode a stretch
@@ -183,12 +185,10 @@ def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × Strin
   discard <| runner.channel.session.space.flush
   arrays.store 0 (wordsToBytes ((Array.range count).map halves))
   let mut runner := runner
+  let mut copier := copier
   let mut told := ""
   let mut out := 0
   let hidden := (← get).carrier.isSome
-  -- In confidential mode results are read by way of the firmware, which sees all a program
-  -- wrote only once the card has been idle a while (`Uniml.Gpu.Rm`): so a wait before each read.
-  let wait := if hidden then 300 else 0
   for (name, program, expected) in
       ([("copies each number", Programs.copy, fun i => halves i),
         ("doubles each number and adds one", Programs.twicePlusOne, fun i => halves (2 * i + 2)),
@@ -200,20 +200,54 @@ def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × Strin
     arrays.store out (wordsToBytes (Array.replicate count 0xffffffff))
     let before ← Hw.ticks
     let r ← r.add program code (count / program.group) #[(arraysAt, bytes), (arraysAt + out.toUInt64, bytes)]
-    runner ← r.go
+    -- In confidential mode nothing here waits for the program or reads card memory: the copy
+    -- engine waits for the program's mark on the card, and brings the numbers out enciphered.
+    runner ← r.go (watch := !hidden)
+    let done := (runner.base + Runner.markAt, runner.mark)
+    let mut got := ByteArray.empty
+    if hidden then
+      let (c, brought) ← copier.bring (arraysAt + out.toUInt64) bytes (after := some done)
+      copier := c
+      got := brought
     let took := (← Hw.ticks) - before
-    if wait != 0 then
-      let until_ := (← Efi.millis).toNat + wait
-      discard <| waitFor (wait + 100) do return (← Efi.millis).toNat ≥ until_
-    let got ← arrays.load out bytes
+    if !hidden then
+      got ← arrays.load out bytes
+      -- The same by the copy engine, to hold the two ways to each other.
+      let (c, brought) ← copier.bring (arraysAt + out.toUInt64) bytes (after := some done)
+      copier := c
+      if brought != got then refuse s!"the copy engine brought out other numbers than the program that {name} left"
     let mut wrong := 0
     for i in [0:count] do
       if get32 got (4 * i) != expected i then wrong := wrong + 1
     if wrong != 0 then
       refuse s!"the program that {name}: {wrong} of {count} numbers wrong; the first four are {(List.range 4).map (fun i => hex (get32 got (4 * i)).toNat)}"
     told := told ++ s!"a compiled program that {name}: all {count} right, {program.words.size / 4} instructions"
-    told := told ++ (if ticksAMilli != 0 then s!", {took * 1000 / ticksAMilli} microseconds from launch to {if hidden then "the first look for the mark" else "done"}\n" else "\n")
-  return (runner, told)
+    told := told ++ (if ticksAMilli != 0 then s!", {took * 1000 / ticksAMilli} microseconds from launch to {if hidden then "the numbers opened here" else "done"}\n" else "\n")
+  return (runner, copier, told)
+
+/-- The copy engine on a channel of its own beside the runner's: bytes put in card memory are
+brought out by it and are the same. -/
+def copyTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Copier × String) := do
+  let hidden := (← get).carrier.isSome
+  let before ← Efi.millis
+  let copier ← Copier.fresh runner.channel runner.engine 3 copyAt
+  let made := (← Efi.millis) - before
+  let bytes := 16384
+  let kept ← grab bytes
+  runner.channel.session.space.map (copyAt + 0x400000) kept bytes
+  discard <| runner.channel.session.space.flush
+  let pattern := ByteArray.mk ((Array.range bytes).map fun i => (i * 7 + 3).toUInt8)
+  Runner.put kept pattern
+  let mut copier := copier
+  let mut times := ""
+  -- Twice: the second time the card's count of what it has enciphered has moved on.
+  for _ in [0:2] do
+    let before ← Hw.ticks
+    let (c, got) ← copier.bring (copyAt + 0x400000) bytes
+    copier := c
+    if got != pattern then refuse s!"the copy engine brought out other bytes than were put in: {shown (got.extract 0 16)}"
+    if ticksAMilli != 0 then times := times ++ s!" {((← Hw.ticks) - before) * 1000 / ticksAMilli}"
+  return (copier, s!"a copy channel made in {made} ms; the copy engine brought {bytes} bytes out of card memory{if hidden then ", enciphered on the way and opened here," else ""} twice, in{times} microseconds\n")
 
 /-- A channel on the started card, and things sent down it: a list of commands that does nothing,
 one that has the card's compute engine write sixteen bytes we chose into memory we share with it,
@@ -272,8 +306,9 @@ def channelTrial (running : Running) : Job (Runner × String) := do
   if !arrived || got != sent then
     refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
   told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into {if hidden then "card memory" else "shared memory"}, in {took} ms\n"
-  let (runner, more) ← programTrial runner ticksAMilli
-  return (runner, told ++ more)
+  let (copier, copied) ← copyTrial runner ticksAMilli
+  let (runner, _, more) ← programTrial runner copier ticksAMilli
+  return (runner, told ++ copied ++ more)
 
 /-- In confidential mode: what of card memory can be reached, and how. -/
 def hiddenTrial : Job String := do
@@ -314,7 +349,8 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
     let staging ← Hw.allocSecond 0x100000
     if staging == 0 then return (m, "no shared memory left for the card\n")
     let carrier : Carrier := { out := keys.named "cpu_gsp_dma", back := keys.named "gsp_cpu_dma",
-                               client := running.client, subdevice := running.subdevice, staging, room := 0x100000 }
+                               client := running.client, subdevice := running.subdevice, staging, room := 0x100000,
+                               named := keys.named }
     let world := { world with carrier := some carrier }
     let first ← try
         let (told, world) ← hiddenTrial.run world

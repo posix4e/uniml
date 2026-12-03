@@ -81,10 +81,18 @@ domain holds here, with these additions.
   compares the 64 values with what NVIDIA publishes for a given firmware, and they are not in the
   quote an answer comes with. Until one of those is done, a card running firmware NVIDIA has
   withdrawn would not be noticed.
-- **Card memory in confidential mode goes through the firmware.** The guest cannot read or write
-  it directly there. It asks the firmware, and the bytes cross shared memory under keys from the
-  exchange, so the host sees their length and timing and not their contents. The firmware does
-  the reading and writing: it is trusted with all of it, as it is with the card.
+- **Card memory in confidential mode goes through the firmware, and results come out through the
+  copy engine.** The guest cannot read or write card memory directly there. Writes and small reads
+  ask the firmware (`0x20800afa`), and the bytes cross shared memory under keys from the exchange,
+  so the host sees their length and timing and not their contents; the firmware is trusted with all
+  of it. Results of programs come out on a separate enciphering copy-engine channel
+  (`Uniml/Gpu/Copy.lean`): the firmware sets up the copy engines' mapping and key slots
+  (`0x20802a0d`) and returns nonce masks (`0x20800ae2`), and the card's copy engine waits for the
+  compute channel's mark and enciphers the result straight from card memory into shared memory under
+  AES-256 in Galois/Counter Mode (`Lce00_d2h_user`, advancing counter XORed with the mask). The
+  guest opens the bytes with the tag the card wrote; the host sees ciphertext, tag, length, timing
+  and the doorbell. That copy channel's page for notes (`errorNotifierMem`) and its page of
+  set-aside methods (`mthdbufMem`) are in shared memory, as the compute channel's method page is.
 - **Messages to the firmware are hidden in confidential mode, and that is all that is.** After
   the exchange every queue message, either way, is under AES-256 in Galois/Counter Mode with keys
   only the guest and the card have. The host still sees how many slots a message takes, the
@@ -175,9 +183,9 @@ Two things in that list are weaker than the rest of silo-os and we say so plainl
   out of card memory. We saw only that the register window reads `bad0ac00`. For the rest we
   have NVIDIA's word. One thing of ours is known to be wrong for this mode: the page a channel
   is given for commands the card had to set aside is still in memory shared with the host
-  (`Channel.fresh`), so commands could show there. It has to move into card memory before
-  anything secret is sent as a command. Qwen has not run in this mode yet, so the claim for the
-  model stays at "proven what ran, not private".
+  (`Channel.fresh`, `Copier.fresh`), so commands could show there. It has to move into card memory
+  before anything secret is sent as a command. Qwen has not run in this mode yet, and prompts and
+  answers are not sealed yet, so the claim for the model stays at "proven what ran, not private".
 - **In confidential mode a read of card memory changes it.** The firmware leaves what it read
   enciphered. Our side is written around that (`Uniml/Gpu/Rm.lean`): it never reads what it
   wrote. A mistake there does not leak anything, but it would silently hand a program wrong

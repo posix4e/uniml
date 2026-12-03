@@ -63,6 +63,8 @@ structure Channel where
   /-- The ring and how many entries it has. -/
   ring : Lent
   entries : UInt32
+  /-- What is written to the card's doorbell for it: its run list and its number. -/
+  bell : UInt32
   put : UInt32 := 0
 
 /-- A client, a device and an address space. `ours`: we keep the tables whole, as for every channel
@@ -106,25 +108,38 @@ def Session.close (s : Session) : Job Unit := do
   free s.client s.client
 
 /-- Asks the firmware for a channel. `ring` and `entries` say where in the session's address space
-its ring is. -/
+its ring is. `engine` is the firmware's number for the engine it is for: 1 is compute and graphics.
+`counters`, for a channel that enciphers in confidential mode: the two 12-byte blocks its nonces
+start from, ours to the card and the card's to us. `notes`, when given, is a page of shared memory
+the firmware may write its notes about the channel to. -/
 def Session.channel (s : Session) (e : Engine) (id : UInt32) (privileged : Bool)
-    (ring : UInt64) (entries : UInt32) (own user methods : UInt64) : Job UInt32 := do
+    (ring : UInt64) (entries : UInt32) (own user methods : UInt64)
+    (engine : UInt32 := 1) (counters : Option (ByteArray × ByteArray) := none)
+    (notes : UInt64 := 0) : Job UInt32 := do
   let handle := 0xf1f00000 + id
   let mut p := zeros 368
   p := set64 p 8 ring
   p := set32 p 16 entries
   -- Which of the firmware's places for a channel this takes, which is how the channel's number is chosen.
   let rights : UInt32 := if privileged then 0x20 else 0
-  p := set32 p 20 ((0x200000 : UInt32) ||| ((id % 8) <<< 8) ||| ((id / 8) <<< 12) ||| rights)
+  let enciphers : UInt32 := if counters.isSome then 0x4 else 0
+  p := set32 p 20 ((0x200000 : UInt32) ||| ((id % 8) <<< 8) ||| ((id / 8) <<< 12) ||| rights ||| enciphers)
   p := set32 p 28 spaceHandle
-  p := set32 p 128 1
+  p := set32 p 128 engine
+  if let some (out, back) := counters then
+    for i in [0:12] do
+      p := set8 p (304 + i) (out.get! i)
+      p := set8 p (316 + i) (back.get! i)
   let piece (p : ByteArray) (at_ : Nat) (base : UInt64) (bytes : Nat) (kind cached : UInt32) : ByteArray :=
     set32 (set32 (set64 (set64 p at_ base) (at_ + 8) bytes.toUInt64) (at_ + 16) kind) (at_ + 20) cached
   p := piece p 144 own 4096 2 1
   p := piece p 168 user 0x200 2 1
   p := piece p 192 own 0x200 2 1
   p := piece p 216 methods e.methods 1 0
-  p := set32 p 244 (if privileged then 0x15 else 0x14)
+  let baseFlags : UInt32 := if privileged then 0x15 else 0x14
+  p := set32 p 244 (if notes != 0 then baseFlags ||| 0x8 else baseFlags)
+  -- A page of shared memory the firmware writes its notes about the channel to.
+  if notes != 0 then p := piece p 248 notes 4096 1 0
   discard <| make s.client deviceHandle handle 0xc86f p
   return handle
 
@@ -219,12 +234,12 @@ def Channel.fresh (e : Engine) (number id : UInt32) (ringAt stateAt : UInt64) (e
   discard <| control session.client handle 0xa06f0104 (set32 (zeros 4) 0 1)
   discard <| control session.client handle 0xa06f0103 (set8 (zeros 2) 0 1)
   discard <| session.state e handle false stateAt
-  return { session, handle, id, user, ring, entries }
+  return { session, handle, id, user, ring, entries, bell := e.list <<< 16 ||| id }
 
 /-- Has the channel run the commands at `at_` in its address space, `words` of them, and waits until
 the card has taken them from the ring. Taken is not done: what the commands do is seen by its
 results. -/
-def Channel.run (c : Channel) (e : Engine) (at_ : UInt64) (words : Nat) (ms : Nat := 2000) : Job Channel := do
+def Channel.run (c : Channel) (_ : Engine) (at_ : UInt64) (words : Nat) (ms : Nat := 2000) : Job Channel := do
   let card := (← get).card
   let slot := (c.put * 8).toNat
   c.ring.store slot (push32 (push32 ByteArray.empty (at_.toUInt32 &&& 0xfffffffc))
@@ -234,7 +249,7 @@ def Channel.run (c : Channel) (e : Engine) (at_ : UInt64) (words : Nat) (ms : Na
   pokeNow (c.user + 0x8c) put
   -- In confidential mode what else was written is still on this side: it goes before the bell.
   settle
-  card.write 0x00bb0090 (e.list <<< 16 ||| c.id)
+  card.write 0x00bb0090 c.bell
   -- In confidential mode, where the card has got to cannot be looked at without spoiling it.
   -- Whoever sent the list waits for what the list itself leaves behind.
   if (← get).carrier.isSome then return { c with put }

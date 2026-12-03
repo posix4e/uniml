@@ -160,11 +160,16 @@ def notice (m : Message) : String :=
     | 0x101c => "a note that its registers are locked or unlocked"
     | 0x1020 => "a record"
     | _ => "something"
+  -- A record of something the firmware did not expect: who says so, then what it noted, as it is.
+  if m.function == 0x1020 then
+    s!"firmware sent a record (kind 1020, {m.body.size} bytes): {String.join (m.body.toList.map fun b => hex b.toNat 2)}"
+  else
   s!"firmware sent {what} (kind {hex m.function.toNat 4}, {m.body.size} bytes): {shown m.body}"
 
 /-- Waits up to `ms` milliseconds for a message of kind `function`, passing over others and saying
-so with `say`. The message, and the queues after it. -/
-def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit) : IO (Message × Queues) := do
+so with `say`. The message, and the queues after it. With `strict` off an answer that says the
+request failed is returned like any other, for the caller to judge with the queues kept. -/
+def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit) (strict : Bool := true) : IO (Message × Queues) := do
   let end_ := (← Efi.millis).toNat + ms
   let mut q := q
   for _ in [0:ms * 1000000] do
@@ -173,7 +178,7 @@ def await (q : Queues) (function : UInt32) (ms : Nat) (say : String → IO Unit)
     match message with
     | some m =>
       if m.function == function then
-        if m.result != 0 then throw (IO.userError s!"firmware: request {function} failed with {hex m.result.toNat}")
+        if m.result != 0 && strict then throw (IO.userError s!"firmware: request {function} failed with {hex m.result.toNat}")
         return (m, q)
       say (notice m)
     | none =>

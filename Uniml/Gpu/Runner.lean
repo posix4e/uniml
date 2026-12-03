@@ -82,8 +82,9 @@ def load (r : Runner) (p : Program) : Job (Runner × UInt64) := do
   put (r.card + at_.toUInt64) bytes
   return ({ r with programs := at_ + bytes.size }, r.base + at_.toUInt64)
 
-/-- Sends a list of commands and waits until the engine is idle again. -/
-def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) : Job Runner := do
+/-- Sends a list of commands and waits until the engine is idle again. With `watch` off it does not
+wait: whoever sent it has something else wait for the mark, at `r.base + markAt`, to be `r.mark`. -/
+def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) (watch : Bool := true) : Job Runner := do
   let mark := r.mark + 1
   let done := r.base + markAt
   -- Last in the list: when the engine has nothing left to do, write the mark.
@@ -94,6 +95,7 @@ def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) : Job R
   let t1 ← Hw.ticks
   let channel ← r.channel.run r.engine (r.base + listAt) list.size
   let t2 ← Hw.ticks
+  if !watch then return { r with channel, mark }
   let finished ← r.room.await (markAt - listAt).toNat mark ms
   let t3 ← Hw.ticks
   let spent := #[r.spent[0]! + (t1 - t0), r.spent[1]! + (t2 - t1), r.spent[2]! + (t3 - t2)]
@@ -109,9 +111,9 @@ def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) : Job R
   return { r with channel, mark, spent }
 
 /-- Sends what is queued, waits until the engine is idle again, and empties the queue. -/
-def go (r : Runner) (ms : Nat := 20000) : Job Runner := do
+def go (r : Runner) (ms : Nat := 20000) (watch : Bool := true) : Job Runner := do
   if r.queued.isEmpty then return r
-  let r ← r.send r.queued r.jobs ms
+  let r ← r.send r.queued r.jobs ms watch
   return { r with queued := #[], jobs := 0, lead := 0 }
 
 /-- Sends the first `jobs` of what is queued and keeps all of it queued, to be sent again: for a

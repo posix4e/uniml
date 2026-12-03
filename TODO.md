@@ -282,6 +282,34 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **Results come out of confidential mode by the card's enciphering copy engine, with no wait.**
+  2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
+  10de:2321), `bash /data/gpu-trial/cc-build-run.sh 71 150` (`CC mode is off` verified afterwards).
+  - Setup (`Uniml/Gpu/Copy.lean`, `Uniml/Gpu/Channel.lean`): before making an enciphering copy
+    channel on the third copy engine (`0xb`, run list 1, class `0xc8b5`), control `0x20802a0d`
+    sets the physical-to-logical copy-engine mapping for confidential mode so the firmware prepares
+    the engines' key slots (without it, channel allocation fails with status `0x40` and five
+    firmware asserts). Control `0x20800ae2` derives the engine's keys and returns the 12-byte
+    nonce masks; the channel is allocated with the confidential flag, starting nonce blocks and a
+    shared page for notes (`errorNotifierMem`). What the card enciphers opens under `Lce00_d2h_user`
+    with mask index 1 and a pre-incremented 32-bit counter.
+  - Numbers (run 71, clean run with zero firmware asserts, `started in 2934 ms`, starting state
+    154 ms, compute channel 73 ms): copy channel made in 35 ms; `copyTrial` brought 16,384 bytes
+    out of card memory, enciphered and opened here, twice, in 9,362 and 3,586 microseconds;
+    `programTrial` ran all three compiled programs over 4,096 numbers with the copy engine waiting
+    for the compute channel's semaphore mark and bringing the results out enciphered (no 300 ms
+    wait, no firmware read of results) — all 4,096 numbers right in each, in 9,482, 14,058 and
+    14,244 microseconds from launch to the numbers opened here.
+  - Ordinary-mode regression (`bash /data/gpu-trial/rebuild-try.sh 72`, 2026-12-03, same machine):
+    copy channel made in 8 ms; `copyTrial` 16,384 bytes twice in 36 and 29 microseconds; all three
+    compiled programs all 4,096 right (84, 69 and 64 microseconds) and identical to what the copy
+    engine brought out; Qwen3-0.6B weights 1,192,431,616 bytes (SHA-256 `dd0a6884...a60e`) in
+    17,609 ms and read back the same in 4,132 ms; 23 tokens in and first out in 130 ms (176
+    tokens a second), 127 more in 301 ms (421 tokens a second), 128 of 128 PyTorch fp32 ids and
+    66 of 128 bf16 ids. `lake build`, `lake exe crypto-check`, and `lake exe model-check` passed.
+  - Not run: copy-engine decryption into card memory (host-to-card); Qwen in confidential mode;
+    moving `mthdbufMem` into card memory; key rotation or counter rollover; tearing down or
+    faulting an enciphering copy channel; tampering with ciphertext or tag in transit.
 - **Compiled programs run on the card in confidential mode, from the unikernel, and answer right.**
   2026-12-03, `gpu-boot` in a trust domain, card in confidential mode, after the start, the key
   exchange and the measurements below. The same trial as in ordinary mode: a channel with page
@@ -462,11 +490,11 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    and 633 with CUDA.
 3. Confidential mode from Lean. Done: the start with the mode's own images, the key exchange,
    the firmware up with every message to and from it hidden, the card's measurements fetched
-   and their signature checked, card memory reached by way of the firmware.
-   Also done: the cipher made quick, a channel, and compiled programs launched and right.
-   Next: results out by the copy engine (a channel of that kind with keys from the exchange,
-   one encipher into shared memory a token), so that no request to the firmware and no wait is
-   left in a token; then Qwen in this mode, weights in by the firmware's request at first; then
-   the measurements and the certificate chain in the answer's quote, and question and answer
-   sealed.
+   and their signature checked, card memory reached by way of the firmware, the cipher made quick,
+   a compute channel and compiled programs launched and right, and results brought out by an
+   enciphering copy-engine channel behind the compute semaphore with no wait.
+   Next: Qwen in confidential mode (weights in via copy-engine decrypt or firmware transfer,
+   per-token work with minimal firmware round-trips and token read-out via the enciphering copy
+   engine, `mthdbufMem` moved into card memory); then the measurements, certificate chain and image
+   hash in the answer's quote, and question and answer sealed.
 4. Speed, against the tables above.
