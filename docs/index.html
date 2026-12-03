@@ -103,6 +103,7 @@
     <nav>
       <a href="#results">Results</a><a href="#stack">Architecture</a><a href="#findings">How CC works</a>
       <a href="#trust">Trust &amp; limits</a><a href="#try">Try it</a>
+      <a href="os.html">OS Terminal</a>
       <a href="https://github.com/posix4e/uniml">GitHub</a>
     </nav>
   </div>
@@ -115,6 +116,7 @@
     key vouched for by both an Intel TDX quote and the H100's signed SPDM attestation.</p>
   <div class="actions">
     <a class="button main" href="#results">Jump to results</a>
+    <a class="button" href="os.html">Confidential OS terminal</a>
     <a class="button" href="#try">Try it</a>
     <a class="button" href="https://github.com/posix4e/uniml">Source on GitHub</a>
     <a class="button" href="https://github.com/posix4e/uniml/blob/main/THREAT_MODEL.md">Threat model</a>
@@ -460,6 +462,14 @@ scripts/check-answer "$CHALLENGE" 120 "Explain in three sentences why the sky is
   --firmware-gsp /lib/firmware/nvidia/ga102/gsp/gsp-570.144.bin.zst \
   --image .lake/build/efi/tdx/gpu-boot/BOOTX64.EFI \
   --quote-out answer.quote --verifier .lake/packages/silo-os/evm/demo/check-quote.mjs</pre>
+    <div class="card" style="margin-top:18px">
+      <span class="when">Interactive Confidential OS · 'k' &amp; 'o'</span>
+      <h3>Browser terminal &amp; CLI shell</h3>
+      <p>Once the guest is running with weights and tokenizer loaded, start the untrusted HTTP bridge
+        (<code>scripts/os-server.py</code>, forwarding only <code>'k'</code>, <code>'e'</code>, <code>'o'</code>)
+        and open <a href="os.html"><code>os.html</code></a> for browser-side TDX + NVIDIA P-384 verification and
+        HPKE-sealed multi-turn commands, or run <code>scripts/os-shell.py</code> in a terminal.</p>
+    </div>
   </section>
 
   <footer>

@@ -147,13 +147,13 @@ def scoreBucket : Nat := 256
 `weights` is where the channel sees the weights; `at_` is a stretch of the channel's address space
 for the arrays, with nothing else in it. `never` names up to two tokens never to pick (0xffffffff
 for none). The runner's queue must be empty, and its slot table stays the model's. -/
-def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 1024)
+def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 4096)
     (never : UInt32 × UInt32 := (0xffffffff, 0xffffffff)) : Job (Runner × Qwen) := do
   if runner.jobs != 0 then refuse "the runner has jobs queued"
   let space := runner.channel.session.space
   -- All arrays are the card's alone, in card memory, in pages of 2 MiB. The small ones share one
   -- such page, zeroed so confidential-mode writes to it are tracked cleanly.
-  if most > 1024 then refuse "more positions than the arrays are laid out for"
+  if most == 0 || most > 4096 || most % 4 != 0 then refuse "more positions than the arrays are laid out for"
   let large (bytes : Nat) (va : UInt64) (zeroed : Bool := false) : Job (UInt64 × UInt64 × Nat) := do
     let card ← grab (roundUp bytes 0x200000) 0x200000 zeroed
     space.mapLarge va card bytes
@@ -171,14 +171,15 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 102
   let h := within 0x60000 12288
   let bv := within 0x70000 9728
   let bi := within 0x80000 9728
-  let s := within 0x90000 (most * 16 * 4)
   let bv2 := within 0xc0000 256
   let bi2 := within 0xc8000 256
   let logits := within 0x100000 (vocabulary * 4)
   let mx := within 0x1a0000 (2048 * 8 * 16)
+  let (_, sAt, sBytes) ← large (most * 16 * 4) (at_ + 0x08000000)
   let (_, partAt, partBytes) ← large (16 * vocabulary * 4) (at_ + 0x10000000)
   let (_, kcAt, cacheBytes) ← large (28 * most * 1024 * 4) (at_ + 0x20000000)
-  let (_, vcAt, _) ← large (28 * most * 1024 * 4) (at_ + 0x30000000)
+  let (_, vcAt, _) ← large (28 * most * 1024 * 4) (at_ + 0x60000000)
+  let s := (sAt, sBytes)
   let part := (partAt, partBytes)
   let kc := (kcAt, cacheBytes)
   let vc := (vcAt, cacheBytes)
@@ -299,47 +300,65 @@ def ensureScores (m : Qwen) (runner : Runner) (maxPos : Nat) : Job Qwen := do
   for job in m.scores do runner.resize job need
   return { m with scoreGroups := need }
 
-/-- Ingests `prompt` in one submission and returns the first picked token. -/
+/-- Ingests `prompt` in bounded ring slices and returns the first picked token. -/
 def promptFirst (m : Qwen) (runner : Runner) (copier : Option Copier) (prompt : Array UInt32) :
     Job (Runner × Option Copier × Qwen × UInt32) := do
   if prompt.isEmpty then refuse "an empty prompt"
   if m.position + prompt.size > m.most then refuse "no room left in the model's caches"
   for id in prompt do
     if id.toNat ≥ vocabulary then refuse "a token the model does not have"
-  let m ← m.ensureScores runner (m.position + prompt.size - 1)
+  let mut m ← m.ensureScores runner (m.position + prompt.size - 1)
   let tokenVa := m.smallAt + tokenAt
-  let mut scratch : Array UInt32 := Array.emptyWithCapacity (prompt.size * 6)
-  let mut lists : Array (UInt64 × Nat) := Array.emptyWithCapacity (prompt.size * 3 + 1)
-  for i in [0:prompt.size] do
-    scratch := scratch ++ #[commands 0 0x005c 5, tokenVa.toUInt32 &&& 0xfffffffc, (tokenVa >>> 32).toUInt32, prompt[i]!, 0, 0x00100001]
-    lists := lists.push (m.posCmdsAt + ((m.position + i) * 24).toUInt64, 6)
-    lists := lists.push (runner.base + Runner.listAt + (i * 24).toUInt64, 6)
-    lists := lists.push (if i + 1 == prompt.size then m.allCmd else m.bodyCmd)
-  lists := lists.push (m.saveCmdsAt, 6)
   let hidden := (← get).carrier.isSome
-  let runner ← runner.sendMany lists scratch (watch := !hidden)
-  let m := { m with position := m.position + prompt.size }
-  if hidden then
-    let some c := copier | refuse "confidential mode requires a copy engine"
-    let t0 ← Hw.ticks
-    let (c, brought) ← c.bring (m.smallAt + pickedAt) 32 (after := some (runner.base + Runner.markAt, runner.mark)) (ms := 20000)
-    let dt := (← Hw.ticks) - t0
-    let runner := { runner with spent := #[runner.spent[0]!, runner.spent[1]!, runner.spent[2]! + dt] }
-    return (runner, some c, m, get32 brought 0)
-  let picked ← peek (m.small + pickedAt)
-  return (runner, copier, m, picked)
+  -- Keep each submission's command-list count <= 4000 (ring has 4096 entries).
+  let chunkMax : Nat := 1300
+  let mut runner := runner
+  let mut copier := copier
+  let mut offset := 0
+  let mut firstPicked : UInt32 := 0
+  for _ in [0:prompt.size / chunkMax + 1] do
+    if offset ≥ prompt.size then break
+    let take := min chunkMax (prompt.size - offset)
+    let isLast := offset + take == prompt.size
+    let mut scratch : Array UInt32 := Array.emptyWithCapacity (take * 6)
+    let mut lists : Array (UInt64 × Nat) := Array.emptyWithCapacity (take * 3 + (if isLast then 1 else 0))
+    for i in [0:take] do
+      scratch := scratch ++ #[commands 0 0x005c 5, tokenVa.toUInt32 &&& 0xfffffffc, (tokenVa >>> 32).toUInt32, prompt[offset + i]!, 0, 0x00100001]
+      lists := lists.push (m.posCmdsAt + ((m.position + i) * 24).toUInt64, 6)
+      lists := lists.push (runner.base + Runner.listAt + (i * 24).toUInt64, 6)
+      lists := lists.push (if isLast && i + 1 == take then m.allCmd else m.bodyCmd)
+    if isLast then
+      lists := lists.push (m.saveCmdsAt, 6)
+    runner ← runner.sendMany lists scratch (watch := !hidden)
+    m := { m with position := m.position + take }
+    offset := offset + take
+    if hidden then
+      let some c := copier | refuse "confidential mode requires a copy engine"
+      let t0 ← Hw.ticks
+      let (c, brought) ← c.bring (m.smallAt + pickedAt) 32 (after := some (runner.base + Runner.markAt, runner.mark)) (ms := 20000)
+      let dt := (← Hw.ticks) - t0
+      runner := { runner with spent := #[runner.spent[0]!, runner.spent[1]!, runner.spent[2]! + dt] }
+      copier := some c
+      if isLast then firstPicked := get32 brought 0
+    else if isLast then
+      firstPicked ← peek (m.small + pickedAt)
+  return (runner, copier, m, firstPicked)
 
 /-- Generates up to `count` more tokens in batches of at most `batch`, stopping early when `stop`
-holds on a picked token (that token is not returned). -/
+holds on a picked token (that token is not returned). Returns `(runner, copier, model, out, stopped, lastTok)`
+where `m.position` is rewound past any speculative tokens after `stop`, and `lastTok` (when `!stopped`)
+is the last predicted token that has not yet been fed into the KV cache. -/
 def generateMore (m : Qwen) (runner : Runner) (copier : Option Copier) (count : Nat)
     (stop : UInt32 → Bool) (batch : Nat := maxBatch) :
-    Job (Runner × Option Copier × Qwen × Array UInt32) := do
+    Job (Runner × Option Copier × Qwen × Array UInt32 × Bool × Option UInt32) := do
   let hidden := (← get).carrier.isSome
   let stepBatch := max 1 (min batch maxBatch)
   let mut m := m
   let mut runner := runner
   let mut copier := copier
   let mut out : Array UInt32 := Array.emptyWithCapacity count
+  let mut stopped := false
+  let mut lastTok : Option UInt32 := none
   for _ in [0:count / stepBatch + 1] do
     if out.size ≥ count then break
     let left := count - out.size
@@ -363,13 +382,26 @@ def generateMore (m : Qwen) (runner : Runner) (copier : Option Copier) (count : 
       for k in [0:b] do picked := picked.push (get32 brought (k * 256))
     else
       for k in [0:b] do picked := picked.push (← peek (m.small + pickedAt + (k * 256).toUInt64))
-    m := { m with position := m.position + b }
-    let mut stopped := false
-    for tok in picked do
-      if stop tok then stopped := true; break
+    let batchStart := m.position
+    let mut stopAt : Option Nat := none
+    for j in [0:b] do
+      let tok := picked[j]!
+      if stop tok then
+        stopAt := some j
+        break
       out := out.push tok
-    if stopped then break
-  return (runner, copier, m, out)
+    match stopAt with
+    | some j =>
+      -- Step `j` fed the previous token at `batchStart + j` and predicted `picked[j]`;
+      -- steps `j+1..b-1` wrote speculative KV entries past the stop token.
+      m := { m with position := batchStart + j + 1 }
+      stopped := true
+      lastTok := none
+      break
+    | none =>
+      m := { m with position := batchStart + b }
+      lastTok := picked[b - 1]?
+  return (runner, copier, m, out, stopped, lastTok)
 
 /-- How long each kind of job takes: the first thirteen of a token and the last five, each sent `times`
 times over in one sending, as position `position` would have it. Returns a line for each, in
@@ -403,7 +435,7 @@ def answer (m : Qwen) (runner : Runner) (copier : Option Copier) (prompt : Array
   let (runner, copier, m, first) ← m.promptFirst runner copier prompt
   if count == 0 || stop first then return (runner, copier, m, #[])
   if count == 1 then return (runner, copier, m, #[first])
-  let (runner, copier, m, rest) ← m.generateMore runner copier (count - 1) stop batch
+  let (runner, copier, m, rest, _, _) ← m.generateMore runner copier (count - 1) stop batch
   return (runner, copier, m, #[first] ++ rest)
 
 end Qwen

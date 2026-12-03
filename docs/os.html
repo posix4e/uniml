@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uniml-os: Confidential LLM OS in Intel TDX + NVIDIA H100 CC</title>
+<meta name="description" content="Interactive Confidential LLM OS terminal verified in your browser against an Intel TDX quote and NVIDIA H100 P-384 SPDM attestation, sealed end-to-end with HPKE.">
+<style>
+  :root {
+    --paper: #f6f4ef; --card: #fffdf9; --ink: #1b1d1c; --soft: #5d635f; --line: #dcd8cd;
+    --accent: #0f6b52; --accent-ink: #ffffff; --good-bg: #e2f1ea; --warn: #8a6100; --warn-bg: #f7ecd0;
+    --bad: #a3271c; --bad-bg: #f8e1dc; --code: #f0ede5; --term-bg: #151918; --term-ink: #e8ece8;
+    --term-soft: #93a098; --term-line: #28302d; --term-accent: #43c59e;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #121514; --card: #1a1e1c; --ink: #e9ebe7; --soft: #9aa39d; --line: #2c3330;
+      --accent: #43c59e; --accent-ink: #06231a; --good-bg: #12322a; --warn: #e6bd5a; --warn-bg: #33290f;
+      --bad: #ff9d8f; --bad-bg: #3a1713; --code: #0e1110; --term-bg: #0c0f0e; --term-ink: #e9ebe7;
+      --term-soft: #8e9992; --term-line: #242b28; --term-accent: #43c59e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans); }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 72px; }
+  a { color: var(--accent); }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+         font-size: 0.88rem; color: var(--soft); }
+  .top .name { font: 600 1rem var(--mono); color: var(--ink); text-decoration: none; }
+  .top nav a { margin-left: 16px; text-decoration: none; }
+  .top nav a:first-child { margin-left: 0; }
+  h1 { font-size: clamp(1.75rem, 4.5vw, 2.5rem); line-height: 1.08; letter-spacing: -0.03em; margin: 28px 0 12px; }
+  h2 { font-size: 1.15rem; letter-spacing: -0.01em; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  .lede { font-size: 1.04rem; color: var(--soft); max-width: 72ch; }
+  .lede strong { color: var(--ink); font-weight: 600; }
+  .eyebrow { font: 600 0.72rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase;
+             color: var(--accent); margin-bottom: 8px; }
+  code { font: 0.85em var(--mono); background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+  .verdict { border-radius: 12px; padding: 13px 16px; margin-top: 18px; font-weight: 600;
+             background: var(--warn-bg); color: var(--warn); border: 1px solid var(--line); }
+  .verdict.good { background: var(--good-bg); color: var(--accent); }
+  .verdict.bad { background: var(--bad-bg); color: var(--bad); }
+  .verdict small { display: block; font-weight: 400; margin-top: 4px; color: inherit; opacity: 0.92; }
+
+  .controls { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+              padding: 14px 16px; margin-top: 16px; }
+  .ctrl-row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field.grow { flex: 1 1 240px; }
+  .field label { font-size: 0.8rem; font-weight: 600; color: var(--soft); }
+  input[type="text"], select, textarea {
+    background: var(--code); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; font: 0.84rem/1.4 var(--mono);
+  }
+  button {
+    font: 600 0.9rem var(--sans); color: var(--accent-ink); background: var(--accent);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 9px 15px; cursor: pointer;
+  }
+  button.secondary { background: var(--card); color: var(--ink); border-color: var(--line); }
+  button:disabled { opacity: 0.48; cursor: default; }
+  .toggle-line { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.86rem; color: var(--soft); }
+  .toggle-line input { accent-color: var(--accent); }
+  details.pins { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 0.86rem; }
+  details.pins summary { cursor: pointer; font-weight: 600; color: var(--soft); }
+  .pin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 12px; margin-top: 10px; }
+
+  .workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; margin-top: 18px;
+               align-items: start; }
+  @media (max-width: 960px) { .workspace { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+                padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; font: 600 0.74rem/1 var(--mono); }
+  .badge { padding: 4px 8px; border-radius: 999px; background: var(--code); color: var(--soft); border: 1px solid var(--line); }
+  .badge.ok { background: var(--good-bg); color: var(--accent); border-color: transparent; }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+  .badge.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
+
+  .term { background: var(--term-bg); color: var(--term-ink); font: 0.84rem/1.55 var(--mono); }
+  .term-log { min-height: 360px; max-height: 540px; overflow-y: auto; padding: 14px 16px; }
+  .entry { margin-bottom: 14px; }
+  .entry:last-child { margin-bottom: 0; }
+  .entry .cmd { color: var(--term-accent); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .entry .out { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+  .entry .meta { margin-top: 5px; font-size: 0.74rem; color: var(--term-soft); }
+  .entry.sys .out { color: var(--term-soft); }
+  .entry.err .out { color: #ff9d8f; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--term-line);
+           background: var(--term-bg); }
+  .chip { font: 500 0.76rem var(--mono); padding: 4px 9px; border-radius: 6px; cursor: pointer;
+          background: transparent; color: var(--term-soft); border: 1px solid var(--term-line); }
+  .chip:hover:not(:disabled) { color: var(--term-ink); border-color: var(--term-accent); }
+
+  .term-input { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--term-line);
+                background: var(--term-bg); }
+  .term-prompt { color: var(--term-accent); font: 600 0.84rem var(--mono); white-space: nowrap; }
+  .term-input textarea {
+    flex: 1; resize: none; min-height: 36px; max-height: 110px; background: transparent; color: var(--term-ink);
+    border: 1px solid var(--term-line); padding: 7px 10px; font: 0.84rem/1.4 var(--mono);
+  }
+
+  .facts { border-top: 1px solid var(--line); }
+  .facts div { display: grid; grid-template-columns: minmax(96px, 130px) 1fr; gap: 4px 12px; padding: 8px 16px;
+               border-top: 1px solid var(--line); font-size: 0.86rem; }
+  .facts div:first-child { border-top: 0; }
+  .facts b { color: var(--soft); font-weight: 600; }
+  .facts code { background: none; padding: 0; font-size: 0.79rem; }
+
+  .rows { border-top: 1px solid var(--line); }
+  .row { display: grid; grid-template-columns: 54px 1fr; gap: 2px 10px; padding: 9px 16px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row .mark { font: 600 0.73rem/1.8 var(--mono); color: var(--accent); }
+  .row.fails .mark { color: var(--bad); }
+  .row b { font-size: 0.87rem; display: block; }
+  .row span { color: var(--soft); font-size: 0.8rem; display: block; overflow-wrap: anywhere; }
+
+  .wire { padding: 10px 16px; border-top: 1px solid var(--line); font-size: 0.82rem; color: var(--soft); }
+  .wire pre { margin: 8px 0 0; padding: 10px 12px; background: var(--code); border-radius: 8px;
+              overflow-x: auto; font: 0.76rem/1.45 var(--mono); color: var(--ink); }
+
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--soft); font-size: 0.85rem; }
+  @media (max-width: 560px) {
+    .facts div, .row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <a class="name" href="./">uniml</a>
+    <nav>
+      <a href="./">Overview</a>
+      <a href="os.html">OS Terminal</a>
+      <a href="https://github.com/posix4e/uniml">GitHub</a>
+    </nav>
+  </div>
+
+  <h1>Confidential LLM OS</h1>
+  <p class="lede">Every command you type is <strong>HPKE-sealed in your browser</strong> to an ephemeral X25519 key
+    attested by an <strong>Intel TDX quote</strong> and an <strong>NVIDIA H100 P-384 SPDM chain</strong>. The
+    host HTTP relay forwards only opaque sealed frames (<code>'k'</code> and <code>'o'</code>) and never sees
+    prompts, replies, or keys.</p>
+
+  <div class="verdict" id="verdict">
+    Not yet attested.
+    <small>Click “Connect &amp; Attest ('k')” to fetch and verify the guest's TDX quote and H100 CC evidence.</small>
+  </div>
+
+  <div class="controls">
+    <div class="ctrl-row">
+      <div class="field grow">
+        <label for="relay">Untrusted HTTP relay</label>
+        <input type="text" id="relay" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="maxNew">Max tokens / turn</label>
+        <select id="maxNew">
+          <option value="64">64</option>
+          <option value="128">128</option>
+          <option value="256" selected>256</option>
+          <option value="512">512</option>
+        </select>
+      </div>
+      <button id="connect">Connect &amp; Attest ('k')</button>
+      <button id="resetBtn" class="secondary" disabled>Reset Session</button>
+    </div>
+
+    <label class="toggle-line">
+      <input type="checkbox" id="allowOrdinary">
+      <span>Allow ordinary GPU mode (<code>mode = 0</code>, local dev only — card vouches for nothing)</span>
+    </label>
+
+    <details class="pins">
+      <summary>Optional artifact pinning (RTMR1, weights, tokenizer, GSP .fwimage)</summary>
+      <div class="pin-grid">
+        <div class="field"><label for="pinRtmr1">Expected RTMR1 (hex)</label><input type="text" id="pinRtmr1" placeholder="optional 96-hex" spellcheck="false"></div>
+        <div class="field"><label for="pinWeights">Expected weights SHA-256</label><input type="text" id="pinWeights" placeholder="optional 64-hex" spellcheck="false"></div>
+        <div class="field"><label for="pinTokens">Expected tokenizer SHA-256</label><input type="text" id="pinTokens" placeholder="optional 64-hex" spellcheck="false"></div>
+        <div class="field"><label for="pinFirmware">Expected GSP .fwimage SHA-256</label><input type="text" id="pinFirmware" placeholder="optional 64-hex" spellcheck="false"></div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap">
+        <button type="button" id="fillQwen06" class="secondary">Fill Qwen3-0.6B + GSP 570.144 hashes</button>
+        <button type="button" id="clearPins" class="secondary">Clear pins</button>
+      </div>
+    </details>
+  </div>
+
+  <div class="workspace">
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Sealed Shell ('o')</div>
+          <h2 style="margin:0">Interactive Terminal</h2>
+        </div>
+        <div class="badges">
+          <span class="badge" id="kvBadge">KV 0 / 4096</span>
+          <span class="badge" id="modeBadge">unattested</span>
+          <span class="badge" id="turnBadge">new session</span>
+        </div>
+      </div>
+
+      <div class="term">
+        <div class="term-log" id="termLog">
+          <div class="entry sys">
+            <div class="out">Ready. Attest the guest with 'k' first; nothing leaves the browser unsealed.</div>
+          </div>
+        </div>
+        <div class="chips" id="chips">
+          <button type="button" class="chip" data-cmd="uname -a" disabled>uname -a</button>
+          <button type="button" class="chip" data-cmd="ls -la /" disabled>ls -la /</button>
+          <button type="button" class="chip" data-cmd="cat /etc/os-release" disabled>cat /etc/os-release</button>
+          <button type="button" class="chip" data-cmd="free -h" disabled>free -h</button>
+          <button type="button" class="chip" data-cmd='python3 -c "print(2**32)"' disabled>python3 -c "print(2**32)"</button>
+        </div>
+        <div class="term-input">
+          <span class="term-prompt">user@uniml:~$</span>
+          <textarea id="cmdInput" rows="1" placeholder="Attest guest first…" disabled spellcheck="false"></textarea>
+          <button id="sendBtn" disabled>Send ('o')</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Browser Crypto Check</div>
+          <h2 style="margin:0">Live Attestation Inspector</h2>
+        </div>
+        <span class="badge" id="inspectBadge">waiting</span>
+      </div>
+
+      <div class="facts" id="facts">
+        <div><b>Status</b><span>No attestation checked yet.</span></div>
+      </div>
+
+      <div class="rows" id="steps" hidden></div>
+
+      <details class="wire" id="wireBox" hidden>
+        <summary>Last wire exchange (opaque bytes seen by relay)</summary>
+        <pre id="wirePre"></pre>
+      </details>
+    </section>
+  </div>
+
+  <footer>
+    Runs offline in your browser with <a href="verify.js">verify.js</a>, <a href="seal.js">seal.js</a>, and
+    <a href="os.js">os.js</a> using WebCrypto (<code>crypto.subtle</code>) and pure-JS ChaCha20-Poly1305.
+    Zero external scripts, styles, or fonts.
+  </footer>
+</main>
+
+<script src="verify.js"></script>
+<script src="seal.js"></script>
+<script src="os.js"></script>
+<script>
+(() => {
+  const el = (id) => document.getElementById(id);
+  const make = (tag, text, cls) => {
+    const n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  };
+
+  const { hex } = TdxQuote;
+  const {
+    REFERENCE_HASHES,
+    verifyKeyResponse,
+    verifyAnswerResponse,
+    buildOsRequest,
+    fetchKey,
+    sendSealedFrame,
+  } = UnimlOs;
+
+  const defaultRelay = /^https?:/i.test(window.location.origin)
+    ? window.location.origin
+    : "http://127.0.0.1:8080";
+  el("relay").value = defaultRelay;
+
+  let sealPub = null;
+  let attestedBaseline = null; // { weights, tokens, firmware, rtmr1 }
+  let resetNext = true;
+  let busy = false;
+  const history = [];
+  let histIdx = -1;
+
+  function setVerdict(text, kind, small) {
+    const box = el("verdict");
+    box.className = "verdict" + (kind ? " " + kind : "");
+    box.textContent = text;
+    if (small) box.append(make("small", small));
+  }
+
+  function appendLog(kind, cmdText, outText, metaText) {
+    const log = el("termLog");
+    const entry = make("div", null, "entry " + kind);
+    if (cmdText != null) entry.append(make("div", "user@uniml:~$ " + cmdText, "cmd"));
+    if (outText != null) entry.append(make("div", outText, "out"));
+    if (metaText) entry.append(make("div", metaText, "meta"));
+    log.append(entry);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function setControlsEnabled(connected) {
+    el("resetBtn").disabled = !connected || busy;
+    el("cmdInput").disabled = !connected || busy;
+    el("sendBtn").disabled = !connected || busy;
+    for (const chip of el("chips").querySelectorAll(".chip")) {
+      chip.disabled = !connected || busy;
+    }
+    el("cmdInput").placeholder = connected
+      ? (resetNext ? "Enter first command (new OS session)…" : "Enter next command (KV continues)…")
+      : "Attest guest first…";
+    el("turnBadge").textContent = connected ? (resetNext ? "next: new session" : "next: continue") : "new session";
+  }
+
+  function getVerifyOpts() {
+    return {
+      allowOrdinary: el("allowOrdinary").checked,
+      expectedRtmr1: el("pinRtmr1").value.trim() || null,
+      expectedWeightsHash: el("pinWeights").value.trim() || null,
+      expectedTokensHash: el("pinTokens").value.trim() || null,
+      expectedFirmwareHash: el("pinFirmware").value.trim() || null,
+    };
+  }
+
+  function renderInspector({ kind, result, wireSummary }) {
+    const badge = el("inspectBadge");
+    badge.className = "badge " + (result.good ? (result.mode === 1 ? "ok" : "warn") : "bad");
+    badge.textContent = result.good ? `${kind} verified` : `${kind} FAILED`;
+
+    const facts = el("facts");
+    const rows = [];
+    const pushFact = (k, v) => {
+      const d = make("div");
+      d.append(make("b", k));
+      const span = make("span");
+      span.append(make("code", v || "—"));
+      d.append(span);
+      rows.push(d);
+    };
+
+    const h = result.hashes || {};
+    const q = result.quoteFields || {};
+    if (h.sealPub) pushFact("seal-pub", h.sealPub);
+    pushFact("GPU mode", result.mode === 1 ? "1 (Confidential Computing)" : result.mode === 0 ? "0 (Ordinary)" : "?");
+    if (q.MRTD) pushFact("MRTD", q.MRTD);
+    if (q.RTMR1) pushFact("RTMR1", q.RTMR1);
+    if (h.weights) pushFact("weights", h.weights);
+    if (h.tokens) pushFact("tokens", h.tokens);
+    if (h.firmware) pushFact("GSP .fwimage", h.firmware);
+    if (result.gpu) {
+      pushFact("H100 chain", result.gpu.certNames.join(" → "));
+      pushFact("H100 meas", `${result.gpu.numBlocks} blocks (${result.gpu.nonzeroBlocks} non-zero), SHA-384 ${result.gpu.signedSha384.slice(0, 24)}…`);
+    }
+    if (result.pace) pushFact("Pace", result.pace);
+    facts.replaceChildren(...rows);
+
+    const stepsBox = el("steps");
+    stepsBox.replaceChildren(...result.steps.map((s) => {
+      const r = make("div", null, "row" + (s.ok ? "" : " fails"));
+      r.append(make("div", s.ok ? "holds" : "FAILS", "mark"));
+      const cell = make("div");
+      cell.append(make("b", s.title), make("span", s.detail || ""));
+      r.append(cell);
+      return r;
+    }));
+    stepsBox.hidden = false;
+
+    el("wirePre").textContent = wireSummary;
+    el("wireBox").hidden = false;
+  }
+
+  el("fillQwen06").addEventListener("click", () => {
+    el("pinWeights").value = REFERENCE_HASHES.weights;
+    el("pinTokens").value = REFERENCE_HASHES.tokens;
+    el("pinFirmware").value = REFERENCE_HASHES.firmware;
+  });
+  el("clearPins").addEventListener("click", () => {
+    el("pinRtmr1").value = "";
+    el("pinWeights").value = "";
+    el("pinTokens").value = "";
+    el("pinFirmware").value = "";
+  });
+
+  el("connect").addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    sealPub = null;
+    attestedBaseline = null;
+    setControlsEnabled(false);
+    el("connect").disabled = true;
+    setVerdict("Fetching 'k' key attestation and verifying TDX + H100 P-384 evidence…", "", "");
+    try {
+      const relay = el("relay").value.trim();
+      const { raw, challenge } = await fetchKey(relay);
+      const res = await verifyKeyResponse(raw, challenge, getVerifyOpts());
+      renderInspector({
+        kind: "'k'",
+        result: res,
+        wireSummary:
+          `Sent: 'k' || u32(32) || challenge(${hex(challenge).slice(0, 24)}…)\n` +
+          `Recv: ${raw.length} chars (key-statement, ${res.mode === 1 ? "gpu-chain, gpu-signed, gpu-signature, " : ""}quote)`,
+      });
+
+      if (!res.good) {
+        el("modeBadge").className = "badge bad";
+        el("modeBadge").textContent = "key check failed";
+        setVerdict("Key attestation FAILED. Nothing will be sealed to this host.", "bad", "See the failing step in the inspector.");
+        appendLog("err", null, "Attestation failed — refusing to seal prompts.", null);
+        return;
+      }
+
+      sealPub = res.sealPub;
+      attestedBaseline = {
+        weights: res.hashes.weights,
+        tokens: res.hashes.tokens,
+        firmware: res.hashes.firmware,
+        rtmr1: res.quoteFields.RTMR1 || null,
+      };
+      resetNext = true;
+      el("modeBadge").className = "badge " + (res.mode === 1 ? "ok" : "warn");
+      el("modeBadge").textContent = res.mode === 1 ? "H100 CC (mode=1)" : "ordinary (mode=0)";
+      el("kvBadge").className = "badge ok";
+      el("kvBadge").textContent = "KV 0 / 4096";
+
+      if (res.mode === 1) {
+        setVerdict(
+          "Verified: Intel TDX quote + NVIDIA H100 Confidential Computing (mode = 1) + HPKE key active.",
+          "good",
+          `seal-pub ${res.hashes.sealPub.slice(0, 24)}…`
+        );
+      } else {
+        setVerdict(
+          "Verified in ordinary mode (mode = 0, local dev override).",
+          "",
+          "TDX quote holds, but the card is in ordinary mode and vouches for nothing."
+        );
+      }
+      appendLog(
+        "sys",
+        null,
+        `Attested sealing key ${res.hashes.sealPub.slice(0, 16)}… (mode=${res.mode}). Next command starts a fresh OS session.`,
+        null
+      );
+    } catch (err) {
+      setVerdict("Connection or attestation error: " + (err.message || err), "bad");
+      appendLog("err", null, String(err.message || err), null);
+    } finally {
+      busy = false;
+      el("connect").disabled = false;
+      setControlsEnabled(Boolean(sealPub));
+      if (sealPub) el("cmdInput").focus();
+    }
+  });
+
+  el("resetBtn").addEventListener("click", () => {
+    if (!sealPub || busy) return;
+    resetNext = true;
+    setControlsEnabled(true);
+    appendLog("sys", null, "[next command will reset the OS session (flags=1)]", null);
+    el("cmdInput").focus();
+  });
+
+  async function submitCommand() {
+    if (!sealPub || busy) return;
+    const cmd = el("cmdInput").value.trim();
+    if (!cmd) return;
+
+    const maxNew = Number(el("maxNew").value);
+    const isReset = resetNext;
+    history.unshift(cmd);
+    histIdx = -1;
+    el("cmdInput").value = "";
+    busy = true;
+    setControlsEnabled(true);
+    el("connect").disabled = true;
+
+    try {
+      const relay = el("relay").value.trim();
+      const req = await buildOsRequest({ sealPub, maxNew, reset: isReset, cmd });
+      const raw = await sendSealedFrame(relay, "o", req.sealed);
+
+      const opts = getVerifyOpts();
+      // Always pin each turn to the same attested weights/tokens/firmware/RTMR1 from 'k'
+      if (attestedBaseline) {
+        if (!opts.expectedWeightsHash) opts.expectedWeightsHash = attestedBaseline.weights;
+        if (!opts.expectedTokensHash) opts.expectedTokensHash = attestedBaseline.tokens;
+        if (!opts.expectedFirmwareHash) opts.expectedFirmwareHash = attestedBaseline.firmware;
+        if (!opts.expectedRtmr1 && attestedBaseline.rtmr1) opts.expectedRtmr1 = attestedBaseline.rtmr1;
+      }
+
+      const res = await verifyAnswerResponse(raw, {
+        challenge: req.challenge,
+        questionBody: req.questionBody,
+        replyKey: req.replyKeyPair,
+      }, opts);
+
+      renderInspector({
+        kind: "'o'",
+        result: res,
+        wireSummary:
+          `Sent: 'o' || u32(${req.sealed.length}) || HPKE(enc||ct) [flags=${isReset ? 1 : 0}, 0 plaintext bytes]\n` +
+          `Recv: ${raw.length} chars (sealed-answer + ${res.mode === 1 ? "H100 SPDM + " : ""}TDX quote, 0 plaintext bytes)`,
+      });
+
+      if (!res.good) {
+        appendLog("err", cmd, "Verification FAILED for this turn's response — output discarded.", null);
+        setVerdict("Turn verification FAILED. Do not trust the relay's reply.", "bad", "See failing check in inspector.");
+        return;
+      }
+
+      resetNext = false;
+      if (res.paceInfo && res.paceInfo.pos != null) {
+        el("kvBadge").textContent = `KV ${res.paceInfo.pos} / ${res.paceInfo.most || 4096}`;
+      }
+      const meta = [
+        `TDX ✓`,
+        res.mode === 1 ? `H100 P-384 ✓` : `mode=0 (dev)`,
+        `HPKE ✓`,
+        `${res.went.length} in / ${res.came.length} out`,
+        res.pace,
+      ].join(" · ");
+      appendLog("turn", cmd, res.text, meta);
+    } catch (err) {
+      appendLog("err", cmd, String(err.message || err), null);
+    } finally {
+      busy = false;
+      el("connect").disabled = false;
+      setControlsEnabled(Boolean(sealPub));
+      if (sealPub) el("cmdInput").focus();
+    }
+  }
+
+  el("sendBtn").addEventListener("click", submitCommand);
+  el("cmdInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitCommand();
+    } else if (e.key === "ArrowUp" && el("cmdInput").selectionStart === 0) {
+      if (histIdx + 1 < history.length) {
+        e.preventDefault();
+        histIdx++;
+        el("cmdInput").value = history[histIdx];
+      }
+    } else if (e.key === "ArrowDown" && el("cmdInput").selectionStart === el("cmdInput").value.length) {
+      if (histIdx > 0) {
+        e.preventDefault();
+        histIdx--;
+        el("cmdInput").value = history[histIdx];
+      } else if (histIdx === 0) {
+        e.preventDefault();
+        histIdx = -1;
+        el("cmdInput").value = "";
+      }
+    }
+  });
+
+  for (const chip of el("chips").querySelectorAll(".chip")) {
+    chip.addEventListener("click", () => {
+      if (chip.disabled) return;
+      el("cmdInput").value = chip.dataset.cmd || "";
+      submitCommand();
+    });
+  }
+})();
+</script>
+</body>
+</html>

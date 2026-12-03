@@ -45,10 +45,10 @@ domain holds here, with these additions.
   SHA-256 hashes of weights, tokenizer, GSP `.fwimage`, GPU SPDM certificate chain, and GPU signed
   measurement transcript), raw GPU evidence lines in confidential mode, and a TDX report and quote
   (`Uniml/Proof.lean`, `Kernel/Quote.lean` in silo-os).
-  A question asked for proof in the clear (`'a'`) or sealed (`'e'`) produces a `UNIMLANS2`
+  A question asked for proof in the clear (`'a'`) or sealed (`'e'`, `'o'`) produces a `UNIMLANS2`
   statement carrying `mode`, the 32-byte challenge, all five hashes, the tokens in and out, and
   the text, with `REPORTDATA = SHA-256(asked) ++ SHA-256(statement)`.
-  For `'e'`, questions and answers are sealed with silo-os's RFC 9180 HPKE Base (`Tls.Hpke`:
+  For `'e'` and `'o'`, requests and replies are sealed with silo-os's RFC 9180 HPKE Base (`Tls.Hpke`:
   X25519, HKDF-SHA-256, ChaCha20-Poly1305; zero new C code, using silo-os's `mini-print`
   constant-time `secret.c` for hosted executables and bare-metal EFI alike). The question travels
   sealed to the guest's attested X25519 key (`info = "uniml sealed question v1"`, empty AAD)
@@ -57,6 +57,11 @@ domain holds here, with these additions.
   `aad = challenge`), so no prompt, token IDs, answer text, pace, or cleartext statement crosses
   the wire. Because the 32-byte secret challenge is embedded inside `statementV2`,
   `REPORTDATA[32..64]` is hiding even for low-entropy answers.
+  For `'o'` (multi-turn sealed OS shell session, `u32 maxNew || u8 flags || utf8 cmd`), bit 0 of
+  `flags` resets the KV cache to position 0 (`osStarted`); otherwise the session appends to the
+  existing KV cache (`osNeedsToken` + turn boundary) up to the 4,096-position limit, rewinding
+  speculative batch positions past a stop token in `Qwen.generateMore`. `went` in `statementV2`
+  records the tokens fed on that turn, and `pace` starts with `pos=<used>/<most>; `.
   `scripts/send-firmware` with `UNIML_SEAL=1` fetches `'k'` and runs `scripts/check-answer --key`
   (requiring `mode = 1` by default) before sealing and sending the prompt. `scripts/check-answer`
   is Python and not in the image; it trusts the quote verifier it is pointed at, verifies `RTMR1`
@@ -120,9 +125,11 @@ domain holds here, with these additions.
   mode.** After the SPDM exchange every GSP queue message either way is under AES-256-GCM with
   keys only the guest and the card have; weights, activations, command lists, and picked tokens
   stay in protected card memory or cross shared memory encrypted under copy-engine AES-256-GCM
-  keys; and prompts and answers using `'k'`/`'e'` cross TCP inside RFC 9180 HPKE envelopes bound
-  to the TDX quote and GPU attestation evidence. Cleartext endpoints (`'i'`, `'p'`, `'a'`) remain
-  available for testing and do not hide prompts or answers on the network.
+  keys; and prompts, OS commands, and answers using `'k'`/`'e'`/`'o'` cross TCP inside RFC 9180 HPKE
+  envelopes bound to the TDX quote and GPU attestation evidence (browser relay `scripts/os-server.py`
+  forwards only `'k'`, `'e'`, `'o'` frames and rejects cleartext endpoints). Cleartext endpoints
+  (`'i'`, `'p'`, `'a'`) remain available in `gpu-boot` for testing and do not hide prompts or
+  answers on the network.
 - **The cipher's inner loops are C on the processor's instructions.** AES-256 in Galois/Counter
   Mode in Lean alone takes about 50 microseconds a block, which made each request to the firmware
   in confidential mode cost 40 ms. `boot/cipher.c` does the two inner loops with the processor's
@@ -171,7 +178,8 @@ domain holds here, with these additions.
   shared queues is read as untrusted bytes, lengths checked.
 - **Anyone who can reach the port can ask the model anything, and can use it up.** There is no
   check of who is asking, no limit on how much, and one question is answered at a time. A question
-  can ask for at most the 1,024 positions the caches hold.
+  or OS session can use at most the 4,096 positions the caches hold (a multi-turn `'o'` session keeps
+  prior turns in the KV cache until `flags & 1` or a non-`'o'` request resets `position := 0`).
 - **Anyone who can reach the port can start the card, set up a channel and send weights, once each.** There is no check of who is asking.
   This is a trial program. It is never in an image that serves anything.
 - **The guest tells the firmware where the card is.** The addresses of the card's windows and its
@@ -209,7 +217,7 @@ Two things in that list are weaker than the rest of silo-os and we say so plainl
   shared memory; the copy channel's `errorNotifierMem` page in shared memory; and the card's
   registers, which it can read and write as before. What nobody has checked: that the card in this
   mode keeps the host out of card memory. We saw only that the register window reads `bad0ac00`.
-  For the rest we have NVIDIA's word. With `'k'`/`'e'` in confidential mode, prompts and answers
+  For the rest we have NVIDIA's word. With `'k'`/`'e'`/`'o'` in confidential mode, prompts and answers
   are HPKE-sealed end-to-end and both the guest's TDX quote and the card's NVIDIA-chained
   measurement attestation are bound together and verified, subject to the remaining unchecked
   items noted above (cert revocation/dates, default RIM comparison, MRTD from OVMF, and wire

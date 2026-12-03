@@ -48,9 +48,9 @@ launch-wide numbers every job is given (all zero). -/
 def cardBytes : Nat := 0x200000
 def slotsAt : UInt64 := 0x100000
 def slotBytes : UInt64 := 0x300
-def slots : Nat := 1024
-def bakedAt : UInt64 := 0x1c0000
-def bakedBytes : Nat := 0x20000
+def slots : Nat := 853
+def bakedAt : UInt64 := 0x1a0000
+def bakedBytes : Nat := 0x40000
 def numbersAt : UInt64 := 0x1e0000
 
 /-- In the shared memory, as the channel sees it from `base`: the list of commands and the mark. -/

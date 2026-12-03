@@ -85,6 +85,10 @@ structure Machine where
   /-- The tokenizer's vocabulary, as it was sent, and its hash. -/
   tokens : Option (Uniml.Text.Tokens × ByteArray) := none
   model : Option Qwen := none
+  /-- Multi-turn OS session state: whether a session is active in the KV cache, and an un-fed
+  last token if the prior turn hit `maxNew` without stopping on an end token. -/
+  osStarted : Bool := false
+  osNeedsToken : Option UInt32 := none
   /-- Where requests for quotes are put for the host to see (`Kernel/Quote.lean`): nowhere until the
   first is made. Once the host has taken a request and not finished it, that memory is the host's to
   write whenever it likes, and no more are asked. -/
@@ -528,13 +532,16 @@ def modelReady (m : Machine) : IO (Machine × Qwen) := do
   return ({ m with model := some model }, model)
 
 /-- Runs the model: `prompt` in, up to `count` tokens out. With `through`, the end tokens are never
-picked and exactly `count` come out, which is how the reference ids were made. Returns the tokens and
-two times in milliseconds: for the prompt with the first token picked, and for the rest. -/
-def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool) :
-    IO (Machine × Array UInt32 × UInt64 × UInt64) := do
+picked and exactly `count` come out, which is how the reference ids were made. When `reset` is true,
+resets KV cache position to 0 and clears any active OS session; when false, appends at `position`.
+Returns the tokens, two times in milliseconds (prompt + first token, and the rest), and `needsToken`
+if generation ended at `count` without a stop token. -/
+def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool) (reset : Bool := true) :
+    IO (Machine × Array UInt32 × UInt64 × UInt64 × Option UInt32) := do
   let (m, model) ← modelReady m
-  if prompt.size + count > model.most then fail s!"more than the {model.most} positions there is room for"
-  let model := { model with position := 0 }
+  let model := if reset then { model with position := 0 } else model
+  if model.position + prompt.size + count > model.most then
+    fail s!"more than the {model.most} positions there is room for (at {model.position}, need {prompt.size + count})"
   let never : UInt32 := if through then Qwen.endOfTurn else 0xffffffff
   let never2 : UInt32 := if through then Qwen.endOfText else 0xffffffff
   let (m, _) ← m.work fun runner => do
@@ -549,23 +556,26 @@ def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool
     return (runner, copier, (model, tok))
   let middle ← Efi.millis
   let mut out : Array UInt32 := if count == 0 || stop first then #[] else #[first]
+  let mut needsToken : Option UInt32 := if count > 0 && !stop first then some first else none
   let mut m := m
   let mut model := model
   if out.size == 1 && count > 1 then
     let batch := if through then Qwen.maxBatch else 16
-    let (m', (model', more)) ← m.workCopy fun runner copier => do
-      let (runner, copier, model, more) ← model.generateMore runner copier (count - 1) stop batch
-      return (runner, copier, (model, more))
+    let (m', (model', more, stopped, lastTok)) ← m.workCopy fun runner copier => do
+      let (runner, copier, model, more, stopped, lastTok) ← model.generateMore runner copier (count - 1) stop batch
+      return (runner, copier, (model, more, stopped, lastTok))
     m := m'
     model := model'
     out := out ++ more
+    needsToken := if stopped then none else lastTok
   let after ← Efi.millis
   -- Where the time went, by the processor's count, as shares of all of it.
   if let some runner := m.runner then
     let ticks := (← Hw.ticks) - startTicks
     let share (i : Nat) : UInt64 := (runner.spent[i]! - startSpent[i]!) * 1000 / (max ticks 1)
     say s!"gpu-boot: of the time, in thousandths: writing the list {share 0}, the card taking it {share 1}, waiting for the mark {share 2}"
-  return ({ m with model := some model }, out, middle - before, after - middle)
+  m := if reset then { m with osStarted := false, osNeedsToken := none } else m
+  return ({ m with model := some model }, out, middle - before, after - middle, needsToken)
 
 /-- How fast, in words. -/
 def pace (prompt made : Nat) (first rest : UInt64) : String :=
@@ -590,7 +600,7 @@ def askIds (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let count := (get32 body 0).toNat
   let through := get32 body 4 != 0
   let prompt := (Array.range (body.size / 4 - 2)).map fun i => get32 body (8 + 4 * i)
-  let (m, out, first, rest) ← generate m prompt count through
+  let (m, out, first, rest, _) ← generate m prompt count through
   let ids := " ".intercalate (out.toList.map fun id => toString id.toNat)
   return (m, s!"ids: {ids}\n{pace prompt.size out.size first rest}\n")
 
@@ -610,7 +620,7 @@ def answerText (m : Machine) (body : ByteArray) : IO (Machine × Array UInt32 ×
   prompt ← plain "assistant\n" (prompt.push Qwen.startOfTurn)
   prompt ← plain "\n\n" (prompt.push 151667)
   prompt ← plain "\n\n" (prompt.push 151668)
-  let (m, out, first, rest) ← generate m prompt count false
+  let (m, out, first, rest, _) ← generate m prompt count false
   return (m, prompt, out, tokens.text out, pace prompt.size out.size first rest)
 
 /-- Bytes shown as text, each byte a character: what a terminal that reads UTF-8 turns back into the
@@ -702,6 +712,61 @@ def askSealed (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let (m, qLines) ← quoteReport m report
   return (m, s!"sealed-answer: {hexOf enclosed}\n{gpuLines}{qLines}")
 
+/-- System prompt for the sealed confidential OS shell session (`'o'`). -/
+def osSystemPrompt : String :=
+  "You are an Ubuntu Linux bash terminal running as user@uniml in /home/user (initially empty). " ++
+  "Execute each command on your virtual filesystem (/home/user, /etc, /tmp), remembering created files, cwd, and env across turns. " ++
+  "Print ONLY the raw stdout/stderr that bash prints. " ++
+  "Never echo the command, never add explanations, prompts, or markdown fences."
+
+/-- A sealed multi-turn OS shell command (`'o'`): HPKE-sealed like `'e'` with payload
+`u32 maxNew || u8 flags (bit 0 = reset) || utf8 cmd`, advancing the KV cache across turns. -/
+def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  let some (challenge, replyPub, questionBody) := Uniml.Proof.openQuestion? m.sealKey body
+    | fail "sealed question did not open"
+  if questionBody.size < 6 then fail "os command with nothing in it"
+  let maxNew := (get32 questionBody 0).toNat
+  if maxNew == 0 then fail "os command with zero maxNew"
+  let flags := questionBody.get! 4
+  let startNew := (flags &&& 1) != 0 || !m.osStarted
+  let cmdBytes := questionBody.extract 5 questionBody.size
+  let some (tokens, tokensHash) := m.tokens | fail "no tokenizer has been sent"
+  if hexOf tokensHash != Qwen.tokensHash then fail "the tokenizer that was sent is not the one this image knows"
+  let plain (text : String) (out : Array UInt32) : IO (Array UInt32) :=
+    IO.ofExcept (tokens.plainIds text.toUTF8 out)
+  let mut prompt : Array UInt32 := #[]
+  if startNew then
+    prompt := #[Qwen.startOfTurn]
+    prompt ← plain ("system\n" ++ osSystemPrompt) prompt
+    prompt ← plain "\n" (prompt.push Qwen.endOfTurn)
+  else
+    if let some tok := m.osNeedsToken then
+      prompt := prompt.push tok
+    prompt ← plain "\n" (prompt.push Qwen.endOfTurn)
+  prompt := prompt.push Qwen.startOfTurn
+  prompt ← IO.ofExcept (tokens.plainIds ("user\n".toUTF8 ++ cmdBytes) prompt)
+  prompt ← plain "\n" (prompt.push Qwen.endOfTurn)
+  prompt ← plain "assistant\n" (prompt.push Qwen.startOfTurn)
+  prompt ← plain "\n\n" (prompt.push 151667)
+  prompt ← plain "\n\n" (prompt.push 151668)
+  let (m, out, first, rest, needsToken) ← generate m prompt maxNew false (reset := startNew)
+  let m := { m with osStarted := true, osNeedsToken := needsToken }
+  let some (_, weights) := m.weights | fail "no weights"
+  let (mode, chainHash, measHash, gpuLines) := cardEvidence m
+  let answer := tokens.text out
+  let posPrefix := match m.model with
+    | some model => s!"pos={model.position}/{model.most}; "
+    | none => ""
+  let fullPace := posPrefix ++ pace prompt.size out.size first rest
+  let statement := Uniml.Proof.statementV2 mode challenge weights tokensHash m.firmwareHash chainHash measHash prompt out answer
+  let asked := challenge ++ questionBody
+  let report ← Efi.report (Uniml.Proof.reportData asked statement)
+  let ephem ← Platform.random 32
+  let some enclosed := Uniml.Proof.sealAnswer? ephem replyPub challenge fullPace.toUTF8 statement
+    | fail "could not seal the answer"
+  let (m, qLines) ← quoteReport m report
+  return (m, s!"sealed-answer: {hexOf enclosed}\n{gpuLines}{qLines}")
+
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
   if u.head.size < 5 then
@@ -728,7 +793,7 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
     if kind == 't'.toUInt8 && want > 0 && want ≤ 16 <<< 20 then return ← feed m u rest said
     if kind == 'k'.toUInt8 && want == Uniml.Proof.challengeSize then return ← feed m u rest said
-    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8 || kind == 'e'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
+    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8 || kind == 'e'.toUInt8 || kind == 'o'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
       return ← feed m u rest said
     if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
       try
@@ -786,6 +851,9 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
         feed after {} rest (said ++ told)
       else if u.kind == 'e'.toUInt8 then
         let (after, told) ← askSealed m u.held
+        feed after {} rest (said ++ told)
+      else if u.kind == 'o'.toUInt8 then
+        let (after, told) ← askOs m u.held
         feed after {} rest (said ++ told)
       else
         let settled ← settle m u.want
