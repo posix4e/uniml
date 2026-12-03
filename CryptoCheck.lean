@@ -2,6 +2,7 @@ import Uniml.Crypto.Gcm
 import Uniml.Crypto.Hkdf384
 import Uniml.Crypto.P384
 import Uniml.Crypto.Pss
+import Uniml.Crypto.Quick
 import Uniml.Gpu.Exchange
 import Tls.Sha256
 
@@ -95,6 +96,39 @@ def main : IO UInt32 := do
   if (P384.shared? secretA (ByteArray.mk (Array.replicate 96 0xff))).isSome then
     IO.println "FAILED: P-384 takes coordinates that are not below the prime"
     failed := failed + 1
+  -- The mode on the processor's instructions against the mode in Lean alone: every length from
+  -- nothing to 70 bytes with data beside of a length that changes too, then one of 5,000 bytes.
+  if !Quick.there then
+    IO.println "crypto-check: this processor lacks the AES instructions; the quick path is the slow one here"
+  let quickKey := counting 32 9
+  for n in (List.range 71) ++ [5000] do
+    let nonce := counting 12 n
+    let aad := counting (n % 23) 3
+    let plain := counting n 5
+    let (slow, slowTag) := Gcm.encrypt quickKey nonce aad plain
+    let (quick, quickTag) := Quick.encrypt quickKey nonce aad plain
+    if slow != quick || slowTag != quickTag then
+      IO.println s!"FAILED: the quick cipher and the slow differ at {n} bytes: {hexOf quickTag} and {hexOf slowTag}"
+      failed := failed + 1
+    if Quick.decrypt? quickKey nonce aad quick quickTag != some plain then
+      IO.println s!"FAILED: the quick cipher does not open what it sealed at {n} bytes"
+      failed := failed + 1
+    if n > 0 && (Quick.decrypt? quickKey nonce aad (quick.set! 0 (quick.get! 0 ^^^ 1)) quickTag).isSome then
+      IO.println s!"FAILED: the quick cipher opens changed bytes at {n} bytes"
+      failed := failed + 1
+    if (Quick.decrypt? quickKey nonce aad quick (quickTag.set! 15 (quickTag.get! 15 ^^^ 0x80))).isSome then
+      IO.println s!"FAILED: the quick cipher opens under a changed tag at {n} bytes"
+      failed := failed + 1
+  -- How long a megabyte takes each way, for the notes.
+  let megabyte := ByteArray.mk (Array.replicate (1 <<< 20) 0x5a)
+  let began ← IO.monoMsNow
+  let (_, bigTag) := Quick.encrypt quickKey (counting 12) ByteArray.empty megabyte
+  let quickMs := (← IO.monoMsNow) - began
+  let sixteenth := megabyte.extract 0 (1 <<< 16)
+  let began ← IO.monoMsNow
+  let (_, smallTag) := Gcm.encrypt quickKey (counting 12) ByteArray.empty sixteenth
+  let slowMs := (← IO.monoMsNow) - began
+  IO.println s!"crypto-check: a megabyte sealed on the processor's instructions in {quickMs} ms (tag {hexOf (bigTag.extract 0 4)}); in Lean alone, at the rate of 64 KiB in {slowMs} ms (tag {hexOf (smallTag.extract 0 4)})"
   -- The signature the card asks of us, made with the key NVIDIA publishes: printed, so that an
   -- independent implementation can be asked whether it verifies, and opened again here.
   let digest := Tls.Sha512.hash384 "what was said".toUTF8

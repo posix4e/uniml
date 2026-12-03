@@ -1,5 +1,5 @@
 import Uniml.Gpu.Fsp
-import Uniml.Crypto.Gcm
+import Uniml.Crypto.Quick
 
 /-! # Messages to and from the card's firmware
 
@@ -101,7 +101,7 @@ def push (q : Queues) (c : Card) (function : UInt32) (body : ByteArray) (numbere
   if let some k := q.cipher then
     -- Its number again where the tag will cover it, then everything past the queue header hidden.
     m := set32 m 16 q.sent
-    let (hidden, tag) := Crypto.Gcm.encrypt k.out (Cipher.nonce (k.sent + 1)) (m.extract 16 32) (m.extract 48 length)
+    let (hidden, tag) := Crypto.Quick.encrypt k.out (Cipher.nonce (k.sent + 1)) (m.extract 16 32) (m.extract 48 length)
     m := tag ++ m.extract 16 48 ++ hidden
     cipher := some { k with sent := k.sent + 1 }
   let mut sum : UInt64 := 0
@@ -150,7 +150,7 @@ def pull (q : Queues) : IO (Option Message × Queues) := do
     let mut m := first
     for i in [1:need] do
       m := m ++ (← Hw.load (slot i) page.toUSize)
-    let some plain := Crypto.Gcm.decrypt? k.back (Cipher.nonce (k.received + 1)) (m.extract 16 32) (m.extract 48 m.size) (m.extract 0 16)
+    let some plain := Crypto.Quick.decrypt? k.back (Cipher.nonce (k.received + 1)) (m.extract 16 32) (m.extract 48 m.size) (m.extract 0 16)
       | throw (IO.userError s!"firmware: message {k.received + 1} from it does not open under the agreed key")
     let length := (get32 plain 8).toNat
     if length < 32 || 48 + length > need * page then throw (IO.userError s!"firmware: a message that says it is {length} bytes in {need} slots")

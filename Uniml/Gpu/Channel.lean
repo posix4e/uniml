@@ -60,8 +60,8 @@ structure Channel where
   id : UInt32
   /-- The channel's page of places, in card memory. -/
   user : UInt64
-  /-- The ring, in shared memory, and how many entries it has. -/
-  ring : UInt64
+  /-- The ring and how many entries it has. -/
+  ring : Lent
   entries : UInt32
   put : UInt32 := 0
 
@@ -205,13 +205,12 @@ def prepare (client subdevice : UInt32) : Job Engine := do
   session.close
   return e
 
-/-- A channel that runs work: a session with tables of our own, a ring in shared memory mapped at
-`ringAt`, and the engine's state mapped from `stateAt` up. -/
+/-- A channel that runs work: a session with tables of our own, a ring mapped at `ringAt`, and the
+engine's state mapped from `stateAt` up. -/
 def Channel.fresh (e : Engine) (number id : UInt32) (ringAt stateAt : UInt64) (entries : UInt32 := 1024) : Job Channel := do
   let session ← Session.fresh number true
-  let ring ← share (entries.toNat * 8)
-  Hw.store ring (zeros (roundUp (entries.toNat * 8) 4096))
-  session.space.map ringAt ring (entries.toNat * 8) (system := true)
+  let ring ← lend (entries.toNat * 8)
+  session.space.map ringAt ring.at_ (entries.toNat * 8) (system := ring.system)
   let methods ← share e.methods
   let own ← grab 4096
   let user ← grab 4096
@@ -227,12 +226,18 @@ the card has taken them from the ring. Taken is not done: what the commands do i
 results. -/
 def Channel.run (c : Channel) (e : Engine) (at_ : UInt64) (words : Nat) (ms : Nat := 2000) : Job Channel := do
   let card := (← get).card
-  let slot := c.ring + (c.put * 8).toUInt64
-  Hw.store32 slot (at_.toUInt32 &&& 0xfffffffc)
-  Hw.store32 (slot + 4) ((at_ >>> 32).toUInt32 ||| words.toUInt32 <<< 10)
+  let slot := (c.put * 8).toNat
+  c.ring.store slot (push32 (push32 ByteArray.empty (at_.toUInt32 &&& 0xfffffffc))
+    ((at_ >>> 32).toUInt32 ||| words.toUInt32 <<< 10))
   let put := (c.put + 1) % c.entries
-  poke (c.user + 0x8c) put
+  -- The card writes this page too: only these four bytes go.
+  pokeNow (c.user + 0x8c) put
+  -- In confidential mode what else was written is still on this side: it goes before the bell.
+  settle
   card.write 0x00bb0090 (e.list <<< 16 ||| c.id)
+  -- In confidential mode, where the card has got to cannot be looked at without spoiling it.
+  -- Whoever sent the list waits for what the list itself leaves behind.
+  if (← get).carrier.isSome then return { c with put }
   let place ← opening (c.user + 0x88)
   let taken ← waitFor ms do return (← card.read place) == put
   if !taken then

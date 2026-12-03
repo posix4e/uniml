@@ -1278,6 +1278,10 @@ runs):
 | 4 | Yes. Memset, a write and a read at an address of our choosing near the top of the first memory region, on the firmware's own client and subdevice handles. `src`/`dst` aperture 1 for our shared memory and 2 for card memory; the tag comes back at offset `0x20`; counts start at 1 in each direction. |
 | 15 | 192 bytes: `index` at 0, the command type at 4, the answer's type at 164 and its status at 168. Type 3 with a GET_MEASUREMENTS record in the buffer gives 64 measurement blocks and a signature that verifies. The same record sent by the register handshake before the firmware is up gets no answer (the register then reads `0x40000005`). |
 | 14 | Not tried on purpose, but no heartbeat was sent and the firmware answered requests two seconds after the exchange. |
+| 2 | 2026-12-03. A compute channel made as in ordinary mode, but with ring, put pointer and command list in card memory, is accepted, takes a do-nothing list, and runs compiled programs that give right results. Ring in shared memory was not tried. |
+| 1 | 2026-12-03. Not traced. But a launch works without it: an ordinary compute channel with no secure flag, everything in protected card memory, written by `0x20800afa`. Whether that is how NVIDIA's user-mode driver does it we do not know. |
+| 13 | 2026-12-03. For that channel, none of the three was needed: no ready state was set, no `CC_INIT_RM_DATA` sent, no scrubber channel made. |
+| 4, more | 2026-12-03. Three things the source does not say. A read leaves what it read enciphered in card memory. A write of 2,048 bytes or more to a page bytes have crossed before is refused with status `0x25` and the firmware then stops answering; up to 216 bytes is taken. And the firmware reads beneath the card's cache: what a program wrote is all there for it 250 ms after the engine goes idle, not at 100 ms. |
 
 
 Ranked by how likely each is to stop a port. Each has the cheapest experiment we can think of on a

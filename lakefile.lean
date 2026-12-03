@@ -45,15 +45,22 @@ target secondHosted pkg : System.FilePath := do
   buildO (pkg.buildDir / "rt" / "second_hosted.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
 
+/-- The processor's instructions for AES and for multiplying without carries. The same file goes
+into the image. -/
+target cipherHosted pkg : System.FilePath := do
+  let src ← inputTextFile (pkg.dir / "boot" / "cipher.c")
+  buildO (pkg.buildDir / "rt" / "cipher_hosted.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
 /-- Starts the card's firmware from files sent to it over TCP, and says what the firmware reports. -/
 lean_exe «gpu-boot» where
   root := `GpuBoot
-  moreLinkObjs := #[platformHosted, efiHosted, secondHosted]
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted, cipherHosted]
 
 /-- Reads the three firmware files as the image would, as an ordinary process, and says what it finds. -/
 lean_exe «firmware-check» where
   root := `FirmwareCheck
-  moreLinkObjs := #[platformHosted, efiHosted, secondHosted]
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted, cipherHosted]
 
 /-- Looks for an NVIDIA card passed through to the guest and says what it finds. Reads only. -/
 lean_exe «gpu-probe» where
@@ -67,3 +74,4 @@ lean_exe «model-check» where
 /-- Checks of the cryptography written here against published examples. -/
 lean_exe «crypto-check» where
   root := `CryptoCheck
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted, cipherHosted]

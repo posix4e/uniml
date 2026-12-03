@@ -53,6 +53,8 @@ compile "$os/rt/bare/platform.c" -Wall -Wextra -Werror
 compile "$os/boot/efi/platform.c" -DREQUIRE_TDX="$require_tdx" -Wall -Wextra -Werror
 # This project's way to a device from Lean: the unikernel's, with a second device.
 compile "$here/boot/hw.c" -Wall -Wextra -Werror
+# The processor's instructions for AES and for multiplying without carries (Uniml/Crypto/Quick.lean).
+compile "$here/boot/cipher.c" -Wall -Wextra -Werror
 # C from Lake's actual dependency closure, never its hosted platform objects.
 lean=()
 while IFS= read -r arg; do

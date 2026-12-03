@@ -176,12 +176,19 @@ every number each writes checked against what it should be. -/
 def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × String) := do
   let count := 4096
   let bytes := 4 * count
-  let arrays ← share (2 * bytes)
-  runner.channel.session.space.map arraysAt arrays (2 * bytes) (system := true)
+  -- The numbers, then a stretch for each program to write to: in confidential mode a stretch
+  -- that was read is not written to again (see `Uniml.Gpu.Rm`).
+  let arrays ← lend (4 * bytes)
+  runner.channel.session.space.map arraysAt arrays.at_ (4 * bytes) (system := arrays.system)
   discard <| runner.channel.session.space.flush
-  Hw.store arrays (wordsToBytes ((Array.range count).map halves))
+  arrays.store 0 (wordsToBytes ((Array.range count).map halves))
   let mut runner := runner
   let mut told := ""
+  let mut out := 0
+  let hidden := (← get).carrier.isSome
+  -- In confidential mode results are read by way of the firmware, which sees all a program
+  -- wrote only once the card has been idle a while (`Uniml.Gpu.Rm`): so a wait before each read.
+  let wait := if hidden then 300 else 0
   for (name, program, expected) in
       ([("copies each number", Programs.copy, fun i => halves i),
         ("doubles each number and adds one", Programs.twicePlusOne, fun i => halves (2 * i + 2)),
@@ -189,19 +196,23 @@ def programTrial (runner : Runner) (ticksAMilli : UInt64) : Job (Runner × Strin
           fun i => halves ((List.range 8).foldl (fun sum k => sum + (i + k) % count) 0))]
         : List (String × Program × (Nat → UInt32))) do
     let (r, code) ← runner.load program
-    Hw.store (arrays + bytes.toUInt64) (wordsToBytes (Array.replicate count 0xffffffff))
+    out := out + bytes
+    arrays.store out (wordsToBytes (Array.replicate count 0xffffffff))
     let before ← Hw.ticks
-    let r ← r.add program code (count / program.group) #[(arraysAt, bytes), (arraysAt + bytes.toUInt64, bytes)]
+    let r ← r.add program code (count / program.group) #[(arraysAt, bytes), (arraysAt + out.toUInt64, bytes)]
     runner ← r.go
     let took := (← Hw.ticks) - before
-    let got ← Hw.load (arrays + bytes.toUInt64) bytes.toUSize
+    if wait != 0 then
+      let until_ := (← Efi.millis).toNat + wait
+      discard <| waitFor (wait + 100) do return (← Efi.millis).toNat ≥ until_
+    let got ← arrays.load out bytes
     let mut wrong := 0
     for i in [0:count] do
       if get32 got (4 * i) != expected i then wrong := wrong + 1
     if wrong != 0 then
       refuse s!"the program that {name}: {wrong} of {count} numbers wrong; the first four are {(List.range 4).map (fun i => hex (get32 got (4 * i)).toNat)}"
     told := told ++ s!"a compiled program that {name}: all {count} right, {program.words.size / 4} instructions"
-    told := told ++ (if ticksAMilli != 0 then s!", {took * 1000 / ticksAMilli} microseconds from launch to done\n" else "\n")
+    told := told ++ (if ticksAMilli != 0 then s!", {took * 1000 / ticksAMilli} microseconds from launch to {if hidden then "the first look for the mark" else "done"}\n" else "\n")
   return (runner, told)
 
 /-- A channel on the started card, and things sent down it: a list of commands that does nothing,
@@ -214,8 +225,9 @@ def channelTrial (running : Running) : Job (Runner × String) := do
   let scratch ← grab (1 <<< 20)
   let took := (← Efi.millis) - before
   poke scratch 0x600dcafe
-  if (← peek scratch) != 0x600dcafe then refuse "card memory does not read back what was written"
-  told := told ++ s!"card memory through the registers: a megabyte zeroed in {took} ms\n"
+  if (← peekFresh scratch) != 0x600dcafe then refuse "card memory does not read back what was written"
+  let hidden := (← get).carrier.isSome
+  told := told ++ s!"card memory {if hidden then "by way of the firmware" else "through the registers"}: a megabyte zeroed in {took} ms\n"
   let before ← Efi.millis
   let beforeTicks ← Hw.ticks
   let engine ← prepare running.client running.subdevice
@@ -227,15 +239,14 @@ def channelTrial (running : Running) : Job (Runner × String) := do
   let before ← Efi.millis
   let channel ← Channel.fresh engine 2 2 ringAt stateAt
   told := told ++ s!"a channel made in {(← Efi.millis) - before} ms\n"
-  let list ← share 0x10000
-  channel.session.space.map trialAt list 0x10000 (system := true)
-  let target ← share 4096
-  Hw.store target (zeros 4096)
-  channel.session.space.map (trialAt + 0x10000) target 4096 (system := true)
+  let list ← lend 0x10000
+  channel.session.space.map trialAt list.at_ 0x10000 (system := list.system)
+  let target ← lend 4096
+  channel.session.space.map (trialAt + 0x10000) target.at_ 4096 (system := target.system)
   discard <| channel.session.space.flush
   -- Nothing, to the channel itself.
-  Hw.store32 list (commands 0 0x8 1)
-  Hw.store32 (list + 4) 0
+  list.store32 0 (commands 0 0x8 1)
+  list.store32 4 0
   let channel ← channel.run engine trialAt 2
   discard <| heard
   told := told ++ "the card took a list of commands that does nothing\n"
@@ -247,46 +258,45 @@ def channelTrial (running : Running) : Job (Runner × String) := do
       commands 1 0x180 5, 16, 1, 0, (trialAt + 0x10000).toUInt32, 16,
       commands 1 0x1b0 1, 0x11,
       (0x60000000 : UInt32) ||| ((4 : UInt32) <<< 16) ||| ((1 : UInt32) <<< 13) ||| ((0x1b4 : UInt32) >>> 2)] ++ sent
-  Hw.store (list + 0x100) (wordsToBytes words)
+  list.store 0x100 (wordsToBytes words)
   let before ← Efi.millis
   let channel ← runner.channel.run engine (trialAt + 0x100) words.size
   let runner := { runner with channel }
-  let arrived ← waitFor 2000 do return (← Hw.load32 (target + 12)) == sent[3]!
+  let arrived ← target.await 12 sent[3]! 2000
   let took := (← Efi.millis) - before
   discard <| heard
   let mut got : Array UInt32 := #[]
-  for i in [0:4] do got := got.push (← Hw.load32 (target + (4 * i).toUInt64))
+  -- The last word was looked at while waiting, which in confidential mode spoils it.
+  for i in [0:3] do got := got.push (← target.load32 (4 * i))
+  got := got.push (if arrived then sent[3]! else 0)
   if !arrived || got != sent then
     refuse s!"the compute engine did not write what it was sent: {got.toList.map (fun w => hex w.toNat)}"
-  told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into shared memory, in {took} ms\n"
+  told := told ++ s!"the compute engine wrote the sixteen bytes it was sent into {if hidden then "card memory" else "shared memory"}, in {took} ms\n"
   let (runner, more) ← programTrial runner ticksAMilli
   return (runner, told ++ more)
 
 /-- In confidential mode: what of card memory can be reached, and how. -/
-def hiddenTrial (running : Running) (top : UInt64) : Job String := do
+def hiddenTrial : Job String := do
   let mut told := ""
-  let scratch := top - 0x100000
+  let scratch ← grab 0x20000
   let step (what : String) (action : Job String) : Job String := do
     let before ← Efi.millis
-    let said ← try action catch e => pure s!"FAILED: {words e}"
+    let said ← action
     let line := s!"{what}: {said} ({(← Efi.millis) - before} ms)"
     tell line
     return line ++ "\n"
-  told := told ++ (← step "card memory set by the firmware, then read by it" do
+  let pattern (n : Nat) : ByteArray := ByteArray.mk ((Array.range n).map fun i => (i * 3 + 1).toUInt8)
+  told := told ++ (← step "card memory set by the firmware to 5a, 32 bytes of it read, and read again" do
     cardSet scratch 4096 0x5a
-    return shown ((← cardRead scratch 32)))
-  let pattern := ByteArray.mk ((Array.range 64).map fun i => (i * 3 + 1).toUInt8)
-  told := told ++ (← step "64 bytes written by way of the firmware, then read back" do
-    cardWrite (scratch + 0x200) pattern
-    let back ← cardRead (scratch + 0x200) 64
-    return if back == pattern then "the same" else s!"not the same: {shown back}")
-  told := told ++ (← step "a word written through the opening, read by way of the firmware" do
-    poke (scratch + 0x400) 0x600dcafe
-    return shown (← cardRead (scratch + 0x400) 16))
-  told := told ++ (← step "what the opening shows of the 64 bytes" do
-    return s!"{hex (← peek (scratch + 0x200)).toNat} {hex (← peek (scratch + 0x204)).toNat}")
-  told := told ++ (← step "what the opening shows of its own word" do
-    return s!"{hex (← peek (scratch + 0x400)).toNat}")
+    let (plain, crossed) ← cardReadBoth scratch 32
+    let again ← cardRead scratch 32
+    return s!"first {shown (plain.extract 0 8)}, which crossed as {shown (crossed.extract 0 8)}; second {shown (again.extract 0 8)}: {if again == crossed then "what crossed the first time, so the read left them enciphered" else "something else"}")
+  told := told ++ (← step "65,536 bytes written to pages nothing had crossed, then read back" do
+    cardWrite (scratch + 0x10000) (pattern 65536)
+    return if (← cardRead (scratch + 0x10000) 65536) == pattern 65536 then "the same" else "NOT the same")
+  told := told ++ (← step "what the opening in the registers shows of card memory" do
+    let r ← opening scratch
+    return hex (← (← get).card.read r).toNat 8)
   return told
 
 def tryChannel (m : Machine) : IO (Machine × String) := do
@@ -301,16 +311,26 @@ def tryChannel (m : Machine) : IO (Machine × String) := do
   let world : World := { card := m.card, queues := running.queues, free := top, floor := top - min top ((16 : UInt64) <<< 30), direct, say := tell }
   if let some keys := running.keys then
     -- Confidential mode: first, what of card memory can be reached at all.
-    let staging ← Hw.allocSecond 0x10000
+    let staging ← Hw.allocSecond 0x100000
     if staging == 0 then return (m, "no shared memory left for the card\n")
     let carrier : Carrier := { out := keys.named "cpu_gsp_dma", back := keys.named "gsp_cpu_dma",
-                               client := running.client, subdevice := running.subdevice, staging, room := 0x10000 }
+                               client := running.client, subdevice := running.subdevice, staging, room := 0x100000 }
+    let world := { world with carrier := some carrier }
+    let first ← try
+        let (told, world) ← hiddenTrial.run world
+        pure (some (told, world))
+      catch e =>
+        tell s!"FAILED: {words e}"
+        pure none
+    let some (before, world) := first
+      | return (m, "FAILED: card memory by way of the firmware\nthe steps before it are on the guest's console\n")
     try
-      let (told, world) ← (hiddenTrial running top).run { world with carrier := some carrier }
-      return ({ m with world := some world }, told)
+      let ((runner, told), world) ← (channelTrial running).run world
+      say s!"gpu-boot: {told}"
+      return ({ m with world := some world, runner := some runner }, before ++ told)
     catch e =>
       tell s!"FAILED: {words e}"
-      return (m, s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
+      return ({ m with world := some world }, before ++ s!"FAILED: {words e}\nthe steps before it are on the guest's console\n")
   try
     let ((runner, told), world) ← (channelTrial running).run world
     say s!"gpu-boot: {told}"

@@ -1,6 +1,6 @@
 import Uniml.Gpu.Spdm
 import Uniml.Gpu.SpdmConstants
-import Uniml.Crypto.Gcm
+import Uniml.Crypto.Quick
 import Uniml.Crypto.Hkdf384
 import Uniml.Crypto.P384
 import Uniml.Crypto.Pss
@@ -87,7 +87,7 @@ def secure (session : UInt32) (key salt : ByteArray) (count : UInt64) (message :
   let plain := ByteArray.mk #[message.size.toUInt8, (message.size / 256).toUInt8] ++ message
   let length := plain.size + 16
   let head := push32 ByteArray.empty session ++ ByteArray.mk #[length.toUInt8, (length / 256).toUInt8]
-  let (hidden, tag) := Gcm.encrypt key (nonce salt count) head plain
+  let (hidden, tag) := Quick.encrypt key (nonce salt count) head plain
   head ++ hidden ++ tag
 
 /-- The message in a secured record, if it is for this session and its tag is right. -/
@@ -97,7 +97,7 @@ def reveal (session : UInt32) (key salt : ByteArray) (count : UInt64) (record : 
   let length := (get16 record 4).toNat
   if length != record.size - 6 then throw "a secured answer whose length is not what it says"
   let hidden := record.extract 6 (record.size - 16)
-  let some plain := Gcm.decrypt? key (nonce salt count) (record.extract 0 6) hidden (record.extract (record.size - 16) record.size)
+  let some plain := Quick.decrypt? key (nonce salt count) (record.extract 0 6) hidden (record.extract (record.size - 16) record.size)
     | throw "a secured answer whose tag is wrong"
   let size := (get16 plain 0).toNat
   if size + 2 > plain.size then throw "a secured answer whose message is longer than it is"

@@ -83,6 +83,7 @@ def mapLarge (s : Space) (address target : UInt64) (bytes : Nat) (readOnly : Boo
 
 /-- Has the card forget what it remembers of this space's tables. -/
 def flush (s : Space) : Job Bool := do
+  settle
   let card := (← get).card
   card.write 0x00b830a0 (s.top >>> 8).toUInt32
   card.write 0x00b830a4 0

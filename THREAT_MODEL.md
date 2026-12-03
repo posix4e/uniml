@@ -91,6 +91,17 @@ domain holds here, with these additions.
   queue's own numbering, and when messages go. It can drop or repeat one; the count each side
   keeps then fails the next tag, and our side stops. It is not private inference yet: nothing of
   a model or a question has been sent to the card in this mode.
+- **The cipher's inner loops are C on the processor's instructions.** AES-256 in Galois/Counter
+  Mode in Lean alone takes about 50 microseconds a block, which made each request to the firmware
+  in confidential mode cost 40 ms. `boot/cipher.c` does the two inner loops with the processor's
+  AES and carry-less multiply instructions: about 250 times quicker. It is 120 lines of C that
+  handle key material and bytes from outside the guest, which the rules otherwise keep out of C.
+  The case for it: it only does arithmetic on them, block after block, with no branch or address
+  that depends on a byte; everything that decides anything is still in Lean; the Lean mode is kept
+  and `crypto-check` compares the two over every length from 0 to 70 bytes and one of 5,000; and
+  the card itself opens what the quick one seals. What is trusted that was not: that file, the C
+  compiler's handling of it, and the processor's AES instructions. Where a processor lacks the
+  instructions the Lean mode is used.
 - **Cryptography for the card's key exchange is written here.** It is in the `gpu-boot` image now.
   `Uniml/Crypto/`: AES-256 in Galois/Counter Mode, HMAC and HKDF over SHA-384, and the exchange on
   P-384. They are here because the card's firmware speaks nothing else and nobody else's library may
@@ -153,10 +164,24 @@ Two things in that list are weaker than the rest of silo-os and we say so plainl
 - **The card's programs are not Lean.** They are compiled on a build machine by a compiler we did not
   write and carried in the image as bytes. The image measurement covers the bytes. It does not cover
   what the compiler did to produce them.
-- **Confidential mode with a driver of our own is unproven.** The handshake is in NVIDIA's published
-  kernel source. How work is launched on the card in that mode is not published, and we know of nobody
-  outside NVIDIA who has done it. If it cannot be done, the card stays in ordinary mode and the claim
-  stays at "proven what ran, not private".
+- **Work runs in confidential mode with a driver of our own, by a way NVIDIA does not document.**
+  Small compiled programs have run there and answered right (`TODO.md`). The channel is an
+  ordinary compute channel with everything it reads and writes in card memory, put there through
+  the firmware under keys from the exchange. NVIDIA's published source shows no compute launch
+  in this mode, so nothing says this is the way it is meant to be done, or that a later firmware
+  will take it. What the host still sees: every doorbell, so when and how often work is sent;
+  the size and timing of every request to the firmware; and the card's registers, which it can
+  read and write as before. What nobody has checked: that the card in this mode keeps the host
+  out of card memory. We saw only that the register window reads `bad0ac00`. For the rest we
+  have NVIDIA's word. One thing of ours is known to be wrong for this mode: the page a channel
+  is given for commands the card had to set aside is still in memory shared with the host
+  (`Channel.fresh`), so commands could show there. It has to move into card memory before
+  anything secret is sent as a command. Qwen has not run in this mode yet, so the claim for the
+  model stays at "proven what ran, not private".
+- **In confidential mode a read of card memory changes it.** The firmware leaves what it read
+  enciphered. Our side is written around that (`Uniml/Gpu/Rm.lean`): it never reads what it
+  wrote. A mistake there does not leak anything, but it would silently hand a program wrong
+  numbers. The trial's programs check every number; the model's check is the reference ids.
 
 ## Not addressed
 

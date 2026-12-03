@@ -24,7 +24,7 @@ structure Runner where
   card : UInt64
   base : UInt64
   /-- The shared memory, which the channel sees 2 MiB above `base`. -/
-  room : UInt64
+  room : Lent
   /-- Bytes of the room's first megabyte, which holds programs, in use. -/
   programs : Nat := 0
   /-- Commands queued and not yet sent, and how many jobs they launch. -/
@@ -67,9 +67,8 @@ own memory (see `computeReady`). -/
 def fresh (channel : Channel) (engine : Engine) (base : UInt64 := 0x1000000000) : Job Runner := do
   let card ← grab cardBytes 0x200000
   channel.session.space.mapLarge base card cardBytes
-  let room ← share roomBytes
-  Hw.store room (zeros roomBytes)
-  channel.session.space.map (base + listAt) room roomBytes (system := true)
+  let room ← lend roomBytes
+  channel.session.space.map (base + listAt) room.at_ roomBytes (system := room.system)
   discard <| channel.session.space.flush
   discard <| make channel.session.client channel.handle 0xbeef00c0 0xcbc0
   return { channel, engine, card, base, room }
@@ -91,12 +90,11 @@ def send (r : Runner) (commands_ : Array UInt32) (jobs : Nat) (ms : Nat) : Job R
   let list := commands_ ++ #[commands 0 0x005c 5, done.toUInt32 &&& 0xfffffffc, (done >>> 32).toUInt32, mark, 0, 0x00100001]
   if list.size * 4 > 0x20000 then refuse "too many commands queued"
   let t0 ← Hw.ticks
-  Hw.store r.room (list.foldl push32 ByteArray.empty)
+  r.room.store 0 (list.foldl push32 ByteArray.empty)
   let t1 ← Hw.ticks
   let channel ← r.channel.run r.engine (r.base + listAt) list.size
   let t2 ← Hw.ticks
-  let room := r.room
-  let finished ← waitFor ms do return (← Hw.load32 (room + (markAt - listAt))) == mark
+  let finished ← r.room.await (markAt - listAt).toNat mark ms
   let t3 ← Hw.ticks
   let spent := #[r.spent[0]! + (t1 - t0), r.spent[1]! + (t2 - t1), r.spent[2]! + (t3 - t2)]
   discard <| heard

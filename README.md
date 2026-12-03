@@ -94,6 +94,7 @@ files as the guest does, with no card.
 | `scripts/cc-images`, `scripts/cc-constants` | Take the confidential mode's two images and the exchange's constants out of NVIDIA's published driver source |
 | `GpuProbe.lean`, `FirmwareCheck.lean`, `ModelCheck.lean`, `CryptoCheck.lean` | The probe, the check of the file reading, and checks that need no card |
 | `boot/hw.c` | The unikernel's hardware glue with a second device added |
+| `boot/cipher.c` | The two inner loops of AES in Galois/Counter Mode on the processor's instructions, for `Uniml/Crypto/Quick.lean` |
 | `rt/hosted.c` | Stand-ins so the programs link as ordinary processes |
 | `scripts/` | Building the image, running it with a card passed through, sending it the firmware and weights, checking an answer that came with proof, packing a tokenizer, writing the Unicode tables |
 | `trial/` | From the measurements in `TODO.md`, run in ordinary Linux guests: scripts, a small Vulkan test, and a two-line patch that makes Mesa's open driver work on this card |

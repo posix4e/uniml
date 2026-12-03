@@ -11,8 +11,31 @@ The card's memory is reached through a one-megabyte opening in its registers tha
 at any megabyte of it. That is slow, four bytes a turn, and is used for what is small: tables, a
 channel's own pages. Everything in card memory is handed out from the top of what the firmware said
 is usable, downwards, and never taken back.
+
+In the card's confidential mode that opening shows nothing. Card memory is then read and written
+by asking the firmware, a request each time (`carry`), about a millisecond. What follows was found
+on an H100 with firmware 570.144 on 2026-12-03 (`TODO.md` has the runs); none of it is in NVIDIA's
+published source.
+
+- Setting works, a megabyte a request.
+- Reading spoils what it reads: the bytes are left enciphered in card memory, so a second read
+  gives what crossed the first time.
+- Writing works for any size to pages nothing has crossed to or from before. To a page something
+  has crossed before, small writes work again and again (up to 216 bytes seen), and a large one
+  (2,048 bytes and more seen) is refused as not opening under the key, after which the firmware
+  answers nothing more.
+- The firmware reads beneath the card's cache. What a program has just written is not all there
+  for it until the card has been idle a while: wrong at 100 ms, right at 250 ms.
+
+So in that mode this side never reads back what it wrote. `peek` and `poke` work on copies of
+whole pages kept on this side, which start as zeros because every page handed out is set to zero
+first. Only the bytes that changed are sent (`settle`, `cardPut`), before the next thing the card
+could notice: a request to the firmware, or `settle` called outright before a register is written
+that sets the card going. What the card itself writes can be read once, after a wait.
 -/
 import Uniml.Gpu.Start
+import Std.Data.HashMap
+import Std.Data.HashSet
 
 namespace Uniml.Gpu
 
@@ -47,6 +70,20 @@ structure World where
   direct : Bool := false
   /-- Set in confidential mode. -/
   carrier : Option Carrier := none
+  /-- In confidential mode: pages of card memory as this side last read or wrote them, and the
+  ones written and not yet sent. -/
+  kept : Std.HashMap UInt64 ByteArray := {}
+  /-- For each page written and not yet sent: from which byte of it to which. -/
+  unsent : Std.HashMap UInt64 (Nat × Nat) := {}
+  /-- Pages that bytes have crossed to or from by way of the firmware. -/
+  crossed : Std.HashSet UInt64 := {}
+  /-- In confidential mode: stretches set to zero, start and end. A page in one that this side
+  has no copy of is zeros. -/
+  cleared : Array (UInt64 × UInt64) := #[]
+  /-- In confidential mode: stretches written and read whole, with no copy kept (`Lent`). -/
+  lent : Array (UInt64 × UInt64) := #[]
+  /-- Says each request that moves card memory by way of the firmware. -/
+  traced : Bool := false
   say : String → IO Unit
 
 abbrev Job := StateT World IO
@@ -55,8 +92,8 @@ def refuse {α : Type} (words : String) : Job α := throw (IO.userError words)
 
 def tell (words : String) : Job Unit := do (← get).say words
 
-/-- One request to the firmware and its answer. -/
-def call (function : UInt32) (body : ByteArray) (ms : Nat := 4000) : Job Message := do
+/-- One request to the firmware and its answer, with nothing done first. -/
+def callNow (function : UInt32) (body : ByteArray) (ms : Nat := 4000) : Job Message := do
   let w ← get
   let queues ← w.queues.push w.card function body
   set { w with queues }
@@ -79,6 +116,122 @@ def heard : Job Nat := do
   set { w with queues }
   return count
 
+/-- A control on an object, with nothing done first. -/
+def controlNow (client object command : UInt32) (parameters : ByteArray) : Job ByteArray := do
+  let mut b := zeros 24
+  b := set32 b 0 client
+  b := set32 b 4 object
+  b := set32 b 8 command
+  b := set32 b 16 parameters.size.toUInt32
+  let m ← callNow 76 (b ++ parameters)
+  let status := get32 m.body 12
+  if status != 0 then refuse s!"firmware: control {hex command.toNat} on {hex object.toNat} failed with {hex status.toNat}"
+  return m.body.extract 24 m.body.size
+
+/-! ## Card memory by way of the firmware, in confidential mode -/
+
+/-- One request to move or set bytes. A place is where it starts, how long it is, and whether it is
+card memory (2) or this machine's (1). -/
+def carry (k : Carrier) (source target : UInt64 × UInt32) (bytes : Nat) (tag : ByteArray) (set_ : Option UInt32 := none) : Job ByteArray := do
+  let place (p : UInt64 × UInt32) : ByteArray :=
+    set32 (set64 (set64 (zeros 0x20) 0x00 p.1) 0x08 bytes.toUInt64) 0x18 p.2
+  let mut last := set64 (zeros 16) 0 bytes.toUInt64
+  match set_ with
+  | some value => last := set32 (set32 last 8 value) 12 1
+  | none => pure ()
+  let b := place source ++ (tag ++ zeros 16).extract 0 16 ++ place target ++ last
+  if (← get).traced then
+    let what := if set_.isSome then "set" else if source.2 == 2 then "read" else "write"
+    tell s!"card memory: {what} {bytes} bytes at {hex (if source.2 == 2 then source.1 else target.1).toNat} (sent {k.sent}, received {k.received})"
+  controlNow k.client k.subdevice 0x20800afa b
+
+/-- Notes that bytes cross to or from these pages. -/
+def cross (address : UInt64) (bytes : Nat) : Job Unit := do
+  if bytes == 0 then return
+  let first := address >>> 12
+  let last := (address + bytes.toUInt64 - 1) >>> 12
+  modify fun w => { w with crossed := (List.range (last - first + 1).toNat).foldl (fun s i => s.insert (first + i.toUInt64)) w.crossed }
+
+/-- Writes `bytes` to card memory at `address` in one request, as they are given. See `cardPut`. -/
+def cardWrite (address : UInt64) (bytes : ByteArray) : Job Unit := do
+  cross address bytes.size
+  let w ← get
+  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
+  if bytes.size > k.room then refuse "more bytes than cross in one request"
+  let (hidden, tag) := Crypto.Quick.encrypt k.out (Cipher.nonce (k.sent + 1)) ByteArray.empty bytes
+  Hw.store k.staging hidden
+  set { w with carrier := some { k with sent := k.sent + 1 } }
+  discard <| carry k (k.staging, 1) (address, 2) bytes.size tag
+
+/-- Reads `bytes` bytes of card memory at `address`: what they are, and how they crossed. -/
+def cardReadBoth (address : UInt64) (bytes : Nat) : Job (ByteArray × ByteArray) := do
+  cross address bytes
+  let w ← get
+  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
+  if bytes > k.room then refuse "more bytes than cross in one request"
+  let answer ← carry k (address, 2) (k.staging, 1) bytes (zeros 16)
+  let w ← get
+  let hidden ← Hw.load k.staging bytes.toUSize
+  let some plain := Crypto.Quick.decrypt? k.back (Cipher.nonce (k.received + 1)) ByteArray.empty hidden (answer.extract 0x20 0x30)
+    | refuse s!"card memory came back and does not open under the agreed key (tag {shown (answer.extract 0x20 0x30)}, first bytes {shown (hidden.extract 0 16)})"
+  set { w with carrier := some { k with received := k.received + 1 } }
+  return (plain, hidden)
+
+/-- Reads `bytes` bytes of card memory at `address`. -/
+def cardRead (address : UInt64) (bytes : Nat) : Job ByteArray := do
+  return (← cardReadBoth address bytes).1
+
+/-- Sets `bytes` bytes of card memory at `address` to `value`. -/
+def cardSet (address : UInt64) (bytes : Nat) (value : UInt32) : Job Unit := do
+  let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
+  discard <| carry k (0, 0) (address, 2) bytes (zeros 16) (some value)
+
+/-- The most bytes written at once to a page that something has crossed to or from before. -/
+def smallWrite : Nat := 128
+
+/-- Writes `bytes` to card memory at `address`, in as many requests as it takes to keep clear of
+the firmware's trap: whole pages together where nothing has crossed to or from them before, and
+otherwise small pieces. -/
+def cardPut (address : UInt64) (bytes : ByteArray) : Job Unit := do
+  let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
+  let mut at_ := 0
+  for _ in [0:bytes.size / smallWrite + 2] do
+    if at_ ≥ bytes.size then break
+    let here := address + at_.toUInt64
+    let within := (here &&& 0xfff).toNat
+    let left := bytes.size - at_
+    let crossed := (← get).crossed
+    let mut take := min left (min (4096 - within) smallWrite)
+    if within == 0 && left ≥ 4096 && !crossed.contains (here >>> 12) then
+      let mut pages := 1
+      for _ in [0:min left k.room / 4096] do
+        if (pages + 1) * 4096 > min left k.room || crossed.contains ((here >>> 12) + pages.toUInt64) then break
+        pages := pages + 1
+      take := pages * 4096
+    else if !crossed.contains (here >>> 12) then
+      -- The first crossing of this page: all of what goes to it, in one piece.
+      take := min left (4096 - within)
+    cardWrite here (bytes.extract at_ (at_ + take))
+    at_ := at_ + take
+
+/-- Sends the card what was written on this side and not yet sent: of each page, the bytes from
+the first changed to the last. Nothing to do in ordinary mode, where a write goes straight to the
+card. -/
+def settle : Job Unit := do
+  let w ← get
+  if w.unsent.isEmpty then return
+  if w.carrier.isNone then return
+  let pages := (w.unsent.toArray.qsort fun a b => a.1 < b.1)
+  set { w with unsent := {} }
+  for (base, from_, to) in pages do
+    let some bytes := (← get).kept[base]? | refuse "a page written to card memory is not kept"
+    cardPut (base + from_.toUInt64) (bytes.extract from_ to)
+
+/-- One request to the firmware and its answer. What was written to card memory is sent first. -/
+def call (function : UInt32) (body : ByteArray) (ms : Nat := 4000) : Job Message := do
+  settle
+  callNow function body ms
+
 /-- Makes an object. The answer is the parameters as the firmware filled them in. -/
 def make (client parent object kind : UInt32) (parameters : ByteArray := ByteArray.empty) : Job ByteArray := do
   let mut b := zeros 32
@@ -94,15 +247,8 @@ def make (client parent object kind : UInt32) (parameters : ByteArray := ByteArr
 
 /-- A control on an object. The answer is the parameters as the firmware filled them in. -/
 def control (client object command : UInt32) (parameters : ByteArray) : Job ByteArray := do
-  let mut b := zeros 24
-  b := set32 b 0 client
-  b := set32 b 4 object
-  b := set32 b 8 command
-  b := set32 b 16 parameters.size.toUInt32
-  let m ← call 76 (b ++ parameters)
-  let status := get32 m.body 12
-  if status != 0 then refuse s!"firmware: control {hex command.toNat} on {hex object.toNat} failed with {hex status.toNat}"
-  return m.body.extract 24 m.body.size
+  settle
+  controlNow client object command parameters
 
 /-- Frees an object and all under it. -/
 def free (client object : UInt32) : Job Unit := do
@@ -124,18 +270,68 @@ def opening (address : UInt64) : Job UInt32 := do
     set { w with shown := base }
   return 0x00700000 + (address &&& 0xfffff).toUInt32
 
-/-- Card memory is the card's own hardware. Where the opening has been made the processor's to
-reach (`Hw.openDirect`), it is read and written by the processor itself and not by asking the host
-for each four bytes, which takes microseconds a time. -/
+/-- In confidential mode: this side's copy of the page `address` is in. A page with no copy yet
+is zeros if it lies in a stretch set to zero. Anything else would have to be read from the card,
+which spoils it, so it is refused. -/
+def pageOf (address : UInt64) : Job ByteArray := do
+  let base := address &&& ~~~(0xfff : UInt64)
+  let w ← get
+  match w.kept[base]? with
+  | some bytes => return bytes
+  | none =>
+    if w.lent.any (fun (from_, to) => from_ ≤ base && base < to) then
+      refuse s!"card memory at {hex base.toNat} is written whole, not four bytes at a time"
+    if !(w.cleared.any fun (from_, to) => from_ ≤ base && base + 4096 ≤ to) then
+      refuse s!"card memory at {hex base.toNat} was not set by this side, and reading it would spoil it"
+    let bytes := zeros 4096
+    modify fun w => { w with kept := w.kept.insert base bytes }
+    return bytes
+
 def peek (address : UInt64) : Job UInt32 := do
+  if (← get).carrier.isSome then
+    return get32 (← pageOf address) (address &&& 0xfff).toNat
   let r ← opening address
   let w ← get
   if w.direct then Hw.readDirect (w.card.registers + r.toUInt64) else w.card.read r
 
 def poke (address : UInt64) (value : UInt32) : Job Unit := do
+  if (← get).carrier.isSome then
+    let base := address &&& ~~~(0xfff : UInt64)
+    let bytes ← pageOf address
+    -- Taken out of what is kept before it is changed, so that it is changed where it lies.
+    modify fun w => { w with kept := w.kept.erase base }
+    let within := (address &&& 0xfff).toNat
+    let bytes := set32 bytes within value
+    modify fun w =>
+      let (from_, to) := (w.unsent[base]?).getD (within, within + 4)
+      { w with kept := w.kept.insert base bytes, unsent := w.unsent.insert base (min from_ within, max to (within + 4)) }
+    return
   let r ← opening address
   let w ← get
   if w.direct then Hw.writeDirect (w.card.registers + r.toUInt64) value else w.card.write r value
+
+/-- What the card itself has put at `address`. In ordinary mode a `peek`. In confidential mode
+it is read from the card, after what this side has written is sent, and the reading spoils it:
+the four bytes are left enciphered. -/
+def peekFresh (address : UInt64) : Job UInt32 := do
+  if (← get).carrier.isSome then
+    settle
+    return get32 (← cardRead address 4) 0
+  peek address
+
+/-- Four bytes written to the card now, and nothing else of their page with them. For a page the
+card writes to as well, where sending this side's copy of the whole page would undo that. -/
+def pokeNow (address : UInt64) (value : UInt32) : Job Unit := do
+  if (← get).carrier.isSome then
+    settle
+    let base := address &&& ~~~(0xfff : UInt64)
+    if let some bytes := (← get).kept[base]? then
+      modify fun w => { w with kept := w.kept.erase base }
+      let bytes := set32 bytes (address &&& 0xfff).toNat value
+      modify fun w => { w with kept := w.kept.insert base bytes }
+    cardWrite address (push32 ByteArray.empty value)
+    return
+  poke address value
 
 def peek64 (address : UInt64) : Job UInt64 := do
   return (← peek address).toUInt64 ||| (← peek (address + 4)).toUInt64 <<< 32
@@ -146,6 +342,22 @@ def poke64 (address value : UInt64) : Job Unit := do
 
 /-- Zeroes card memory. `address` and `bytes` are multiples of four. -/
 def clear (address : UInt64) (bytes : Nat) : Job Unit := do
+  if (← get).carrier.isSome then
+    -- The firmware sets it, a megabyte a request. This side's copies of those pages go: a page
+    -- in a stretch set to zero, with no copy, is zeros.
+    if address &&& 0xfff != 0 || bytes % 4096 != 0 then refuse "card memory is set to zero in whole pages"
+    settle
+    let mut done := 0
+    for _ in [0:bytes / 0x100000 + 1] do
+      if done ≥ bytes then break
+      let run := min (bytes - done) 0x100000
+      cardSet (address + done.toUInt64) run 0
+      done := done + run
+    let end_ := address + bytes.toUInt64
+    modify fun w => { w with
+      kept := w.kept.filter (fun base _ => base < address || base ≥ end_),
+      cleared := w.cleared.push (address, end_) }
+    return
   let card := (← get).card
   let direct := (← get).direct
   let mut at_ := address
@@ -162,48 +374,6 @@ def clear (address : UInt64) (bytes : Nat) : Job Unit := do
         card.write (r + (4 * i).toUInt32) 0
     at_ := at_ + run.toUInt64
     left := left - run
-
-/-! ## Card memory by way of the firmware, in confidential mode -/
-
-/-- One request to move or set bytes. A place is where it starts, how long it is, and whether it is
-card memory (2) or this machine's (1). -/
-def carry (k : Carrier) (source target : UInt64 × UInt32) (bytes : Nat) (tag : ByteArray) (set_ : Option UInt32 := none) : Job ByteArray := do
-  let place (p : UInt64 × UInt32) : ByteArray :=
-    set32 (set64 (set64 (zeros 0x20) 0x00 p.1) 0x08 bytes.toUInt64) 0x18 p.2
-  let mut last := set64 (zeros 16) 0 bytes.toUInt64
-  match set_ with
-  | some value => last := set32 (set32 last 8 value) 12 1
-  | none => pure ()
-  let b := place source ++ (tag ++ zeros 16).extract 0 16 ++ place target ++ last
-  control k.client k.subdevice 0x20800afa b
-
-/-- Writes `bytes` to card memory at `address`. -/
-def cardWrite (address : UInt64) (bytes : ByteArray) : Job Unit := do
-  let w ← get
-  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
-  if bytes.size > k.room then refuse "more bytes than cross in one request"
-  let (hidden, tag) := Crypto.Gcm.encrypt k.out (Cipher.nonce (k.sent + 1)) ByteArray.empty bytes
-  Hw.store k.staging hidden
-  set { w with carrier := some { k with sent := k.sent + 1 } }
-  discard <| carry k (k.staging, 1) (address, 2) bytes.size tag
-
-/-- Reads `bytes` bytes of card memory at `address`. -/
-def cardRead (address : UInt64) (bytes : Nat) : Job ByteArray := do
-  let w ← get
-  let some k := w.carrier | refuse "card memory by way of the firmware is for confidential mode"
-  if bytes > k.room then refuse "more bytes than cross in one request"
-  let answer ← carry k (address, 2) (k.staging, 1) bytes (zeros 16)
-  let w ← get
-  let hidden ← Hw.load k.staging bytes.toUSize
-  let some plain := Crypto.Gcm.decrypt? k.back (Cipher.nonce (k.received + 1)) ByteArray.empty hidden (answer.extract 0x20 0x30)
-    | refuse s!"card memory came back and does not open under the agreed key (tag {shown (answer.extract 0x20 0x30)}, first bytes {shown (hidden.extract 0 16)})"
-  set { w with carrier := some { k with received := k.received + 1 } }
-  return plain
-
-/-- Sets `bytes` bytes of card memory at `address` to `value`. -/
-def cardSet (address : UInt64) (bytes : Nat) (value : UInt32) : Job Unit := do
-  let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
-  discard <| carry k (0, 0) (address, 2) bytes (zeros 16) (some value)
 
 /-- Card memory of our own: whole pages, aligned, zeroed unless told not to. -/
 def grab (bytes : Nat) (aligned : Nat := 4096) (zeroed : Bool := true) : Job UInt64 := do
@@ -223,5 +393,72 @@ def share (bytes : Nat) : Job UInt64 := do
   if at_ == 0 then refuse "no shared memory left for the card"
   if at_ &&& 0xfff != 0 then refuse "shared memory came unaligned"
   return at_
+
+/-! ## Memory both sides use -/
+
+/-- Memory this side fills for the card to read, or reads after the card has written to it. In
+ordinary mode it is memory shared with the card, which the card reaches as system memory. In
+confidential mode the card may not be given such memory for its work, so it is the card's own,
+written and read by way of the firmware. -/
+structure Lent where
+  at_ : UInt64
+  /-- Shared memory, not the card's own. -/
+  system : Bool
+
+/-- `bytes` of such memory, zeroed. -/
+def lend (bytes : Nat) : Job Lent := do
+  if (← get).carrier.isSome then
+    let at_ ← grab bytes
+    modify fun w => { w with lent := w.lent.push (at_, at_ + (roundUp (max bytes 1) 4096).toUInt64) }
+    return { at_, system := false }
+  let at_ ← share bytes
+  Hw.store at_ (zeros (roundUp (max bytes 1) 4096))
+  return { at_, system := true }
+
+/-- Writes `bytes` at `offset`. In confidential mode that is a request to the firmware. -/
+def Lent.store (l : Lent) (offset : Nat) (bytes : ByteArray) : Job Unit := do
+  if l.system then return ← Hw.store (l.at_ + offset.toUInt64) bytes
+  cardPut (l.at_ + offset.toUInt64) bytes
+
+def Lent.store32 (l : Lent) (offset : Nat) (value : UInt32) : Job Unit := do
+  if l.system then Hw.store32 (l.at_ + offset.toUInt64) value else l.store offset (push32 ByteArray.empty value)
+
+/-- `bytes` bytes at `offset` as they are now. In confidential mode the reading spoils them: they
+are left enciphered in card memory. And there what a program has just written is not all seen
+until the card has been idle for a quarter of a second or so: whoever reads waits first. -/
+def Lent.load (l : Lent) (offset bytes : Nat) : Job ByteArray := do
+  if l.system then return ← Hw.load (l.at_ + offset.toUInt64) bytes.toUSize
+  let some k := (← get).carrier | refuse "card memory by way of the firmware is for confidential mode"
+  let mut out := ByteArray.emptyWithCapacity bytes
+  let mut done := 0
+  for _ in [0:bytes / k.room + 1] do
+    if done ≥ bytes then break
+    let run := min (bytes - done) k.room
+    out := out ++ (← cardRead (l.at_ + (offset + done).toUInt64) run)
+    done := done + run
+  return out
+
+/-- The four bytes at `offset` as they are now, the card having perhaps written them. Spoils them
+in confidential mode, as `load` does. -/
+def Lent.load32 (l : Lent) (offset : Nat) : Job UInt32 := do
+  if l.system then Hw.load32 (l.at_ + offset.toUInt64) else return get32 (← l.load offset 4) 0
+
+/-- Waits up to `ms` milliseconds for the four bytes at `offset` to be `value`. In confidential
+mode each look is a request to the firmware and spoils what it reads, so the looks are few: after
+`first` milliseconds, then at longer and longer waits. A look that lands while the card is writing
+the value could lose it; that is not ruled out here. -/
+def Lent.await (l : Lent) (offset : Nat) (value : UInt32) (ms : Nat) (first : Nat := 20) : Job Bool := do
+  if l.system then
+    let at_ := l.at_ + offset.toUInt64
+    return ← waitFor ms do return (← Hw.load32 at_) == value
+  let began := (← Efi.millis).toNat
+  let mut wait := first
+  for _ in [0:64] do
+    let until_ := (← Efi.millis).toNat + wait
+    discard <| waitFor wait do return (← Efi.millis).toNat ≥ until_
+    if (← l.load32 offset) == value then return true
+    if (← Efi.millis).toNat ≥ began + ms then break
+    wait := wait * 4
+  return false
 
 end Uniml.Gpu

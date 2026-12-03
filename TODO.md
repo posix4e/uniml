@@ -264,6 +264,45 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **Compiled programs run on the card in confidential mode, from the unikernel, and answer right.**
+  2026-12-03, `gpu-boot` in a trust domain, card in confidential mode, after the start, the key
+  exchange and the measurements below. The same trial as in ordinary mode: a channel with page
+  tables of our own, a list of commands that does nothing, the compute engine writing 16 bytes
+  we sent, and the three compiled programs over 4,096 numbers, every number checked. All right,
+  one run of the finished code (thirteen starts on the way to it). The engine's starting state
+  took 153 ms, the channel 72 ms.
+  - How. The channel is an ordinary compute channel, made as in ordinary mode, without the flag
+    NVIDIA's source has for channels that carry enciphered work. What differs is where things
+    live: the ring, the put pointer, the command lists, the programs, the job descriptions, the
+    numbers and the results are all in card memory, none in memory shared with the host. They get
+    there by the firmware's request for moving bytes, enciphered on the way. The doorbell is
+    still a register write the host sees. NVIDIA's published source does not show a compute
+    launch in this mode; this is what the card took.
+  - Three things about the firmware's request for moving bytes (control `0x20800afa`, firmware
+    570.144) that the source does not say, each seen on the card more than once:
+    1. A read leaves what it read enciphered in card memory. Set 4,096 bytes to `5a`, read 32,
+       read the same 32 again: the second read gives the bytes that crossed the first time.
+       Five runs, the same each time.
+    2. A large write to a page that bytes have crossed to or from before is refused (status
+       `0x25`), the firmware sends a "recovery" event, and it answers nothing after. Seen in
+       six runs, with 4,096 bytes and once with 2,048. Writes of up to 216 bytes to such pages were taken
+       every time, some eighty of them a run. To pages nothing had crossed, 2,048, 4,096, 16,384
+       and 65,536 bytes were taken. We do not know where between 216 and 2,048 the line is, nor
+       why there is one.
+    3. The firmware reads beneath the card's cache. Read straight after the mark that says the
+       engine is idle, 32 to 192 of the 4,096 numbers a program had written were still what was
+       there before (nine reads, all wrong). Read 100 ms and 200 ms later: wrong still (one
+       read each). Read 250, 300, 500 and 1,000 ms later: all right (eight reads). A flush
+       command in the list, the firmware's
+       own request to flush (`0x20800a6d`) and the card's flush register (`0x0010f810`, which
+       reads zero from our side) did not change that.
+  - So our side keeps its own copy of every page it writes in this mode, sends only the bytes
+    that changed, never reads back what it wrote, and waits 300 ms before reading what a program
+    wrote (`Uniml/Gpu/Rm.lean`). A request to the firmware is about 1 ms. That is slow and not
+    yet fit for a token at a time: results should come out by the card's copy engine enciphering
+    them into shared memory, as NVIDIA's own code does (`trial/cc/README.md`, 6.7).
+  - Not run: Qwen in this mode. Anything wrong on purpose. What the host can learn from the
+    doorbell and the timing.
 - **The card says what it runs, signed, and its memory is reached by way of the firmware.**
   2026-12-02, one run, card in confidential mode, after the start below.
   - Measurements. Once the firmware is up, a request for all the card's measurements with 32
@@ -279,9 +318,11 @@ and survives until it is set back. Both directions worked.
     the card's memory: 4,096 bytes set and read back, 64 bytes written and read back the same,
     hidden on the way under two more of the agreed keys. Each request took about 40 ms, nearly
     all of it our own AES in Lean over the 4 KiB slot a request and its answer take.
-  So page tables, a channel's ring and a program can be put in card memory in this mode. No
-  channel was made and nothing was launched. At 40 ms a request this is far too slow for weights
-  or for a token: the cipher has to be made quick first.
+  So page tables, a channel's ring and a program can be put in card memory in this mode.
+  The cipher was then made quick (`boot/cipher.c`, `Uniml/Crypto/Quick.lean`: the mode's two inner
+  loops on the processor's AES instructions, held to the Lean mode by `crypto-check`; a megabyte
+  sealed in 14 ms as an ordinary process). The same trial again, one run: about 1 ms a request,
+  and the measurements in 32 ms. That 1 ms is now the firmware's and the queue's, not the cipher's.
 - **The firmware comes up in confidential mode from the unikernel, in a trust domain.** 2026-12-02,
   the run after the one below. Once keys are agreed, `Uniml/Gpu/Queue.lean` hides every message to
   the firmware and opens every message from it (AES-256 in Galois/Counter Mode, a key for each
@@ -355,7 +396,8 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 - The card's measurements held against anything: they are fetched and their signature checked,
   no more.
-- A channel or a job in confidential mode.
+- Qwen in confidential mode. Three small programs ran there; the model has not.
+- In confidential mode: a second channel, a channel taken down, a program that faults.
 - A hidden message to the firmware that is wrong on purpose (a bit changed, one sent twice), to
   see that the firmware refuses it; and what our side does when one from the firmware does not
   open, beyond stopping.
@@ -399,8 +441,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 3. Confidential mode from Lean. Done: the start with the mode's own images, the key exchange,
    the firmware up with every message to and from it hidden, the card's measurements fetched
    and their signature checked, card memory reached by way of the firmware.
-   Next: AES and the tag's arithmetic made quick (they are 40 ms a request now); a channel, and a
-   program launched. NVIDIA's published source does not show how a compute job is launched in this
-   mode (`trial/cc/README.md`, section 8), so the last step is the open one. If it cannot be made
-   to work we say so and stop there.
+   Also done: the cipher made quick, a channel, and compiled programs launched and right.
+   Next: results out by the copy engine (a channel of that kind with keys from the exchange,
+   one encipher into shared memory a token), so that no request to the firmware and no wait is
+   left in a token; then Qwen in this mode, weights in by the firmware's request at first; then
+   the measurements and the certificate chain in the answer's quote, and question and answer
+   sealed.
 4. Speed, against the tables above.
