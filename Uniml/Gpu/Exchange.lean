@@ -48,8 +48,9 @@ structure Keys where
   /-- The key in the card's last certificate, which signed the exchange. -/
   cardX : Nat
   cardY : Nat
-  /-- SHA-384 of the card's certificates as it sent them. -/
+  /-- SHA-384 of the card's certificates as it sent them, and the raw SPDM chain bytes. -/
   chain : ByteArray
+  chainBytes : ByteArray
 
 /-- What the card says it runs: the record of its measurements, and the bytes its signature is
 over (our request with our nonce in it, and its answer up to the signature). -/
@@ -58,6 +59,15 @@ structure Measured where
   blocks : Nat
   signed : ByteArray
   signature : ByteArray
+
+/-- The card's attestation evidence for inclusion in quotes: its raw SPDM certificate chain, the
+signed GET_MEASUREMENTS / MEASUREMENTS transcript, the 96-byte P-384 ECDSA signature, and the
+DMTF measurement blocks. -/
+structure CardProof where
+  chain : ByteArray
+  signed : ByteArray
+  signature : ByteArray
+  record : ByteArray
 
 def fail {α : Type} (why : String) : IO α := throw (IO.userError s!"key exchange: {why}")
 
@@ -300,7 +310,7 @@ def establish (link : Spdm.Link) (random : Nat → IO ByteArray) (say : String �
   return { exported := (expand master 48 "exp master" second).extract 0 32, session,
            requestKey := dataRequestKey, requestSalt := dataRequestSalt,
            responseKey := dataResponseKey, responseSalt := dataResponseSalt,
-           cardX, cardY, chain := Tls.Sha512.hash384 chain }
+           cardX, cardY, chain := Tls.Sha512.hash384 chain, chainBytes := chain }
 
 /-- The card's measurements of what it runs, asked for inside the session with 32 bytes of our
 choosing, and held to the card's signature with the key that signed the exchange. What the

@@ -53,8 +53,9 @@ structure Running where
   /-- The memory the firmware reports as usable: where each stretch starts and ends. -/
   regions : Array (UInt64 × UInt64)
   name : String
-  /-- In confidential mode, what was agreed with the card. -/
+  /-- In confidential mode, what was agreed with the card, and its signed attestation evidence. -/
   keys : Option Exchange.Keys := none
+  cardProof : Option Exchange.CardProof := none
 
 /-- Shared memory holding `bytes`, zero to the end of its last page. -/
 def place (bytes : ByteArray) : IO UInt64 := do
@@ -339,6 +340,7 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
       usable := usable.push (get64 info.body at_, get64 info.body (at_ + 8))
   let client := get32 info.body 1600
   let subdevice := get32 info.body 1608
+  let mut cardProof : Option Exchange.CardProof := none
   if let some keys := agreed then
     -- What the card says it runs, signed by it over 32 bytes it could not have known. Now that
     -- the firmware runs, a message for the card's side of the exchange is put in the buffer and
@@ -361,16 +363,17 @@ def start (c : Card) (fw : Firmware) (seat : Seat) (say : String → IO Unit) : 
     passed := after
     q := passed
     if get32 answer.body 12 != 0 then
-      say s!"the firmware would not pass a message to the card's side of the exchange ({hex (get32 answer.body 12).toNat})"
-    else if answer.body.size ≥ 24 + 192 && get32 answer.body (24 + 168) != 0 then
-      say s!"the card's side of the exchange refused the message ({hex (get32 answer.body (24 + 168)).toNat})"
-    else
-      let (measured, keys) ← Exchange.measurements keys nonce (fun _ => link.take)
-      agreed := some keys
-      say s!"the card's measurements in {(← Efi.millis).toNat - asked} ms: {measured.blocks} of them in {measured.record.size} bytes, signed by the key in its certificate; SHA-384 of what it signed {Exchange.hexOf (Tls.Sha512.hash384 measured.signed)}"
-      for line in measured.lines do say s!"measurement {line}"
+      throw (IO.userError s!"confidential mode: the firmware refused to pass measurements request ({hex (get32 answer.body 12).toNat})")
+    if answer.body.size < 24 + 192 || get32 answer.body (24 + 168) != 0 then
+      throw (IO.userError s!"confidential mode: the card's SPDM side refused measurements ({if answer.body.size ≥ 24 + 192 then hex (get32 answer.body (24 + 168)).toNat else "short"})")
+    let (measured, keys) ← Exchange.measurements keys nonce (fun _ => link.take)
+    agreed := some keys
+    cardProof := some { chain := keys.chainBytes, signed := measured.signed,
+                        signature := measured.signature, record := measured.record }
+    say s!"the card's measurements in {(← Efi.millis).toNat - asked} ms: {measured.blocks} of them in {measured.record.size} bytes, signed by the key in its certificate; SHA-384 of what it signed {Exchange.hexOf (Tls.Sha512.hash384 measured.signed)}"
+    for line in measured.lines do say s!"measurement {line}"
   return { queues := q, memory, regions := usable, name := text (info.body.extract 1260 1324),
            client := get32 info.body 1600, device := get32 info.body 1604, subdevice := get32 info.body 1608,
-           keys := agreed }
+           keys := agreed, cardProof }
 
 end Uniml.Gpu

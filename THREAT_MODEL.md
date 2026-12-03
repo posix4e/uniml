@@ -38,20 +38,34 @@ domain holds here, with these additions.
   only if the hash is the one in `Uniml/Model/Qwen.lean`, and the tokenizer's file likewise. So the
   image's measurement says which weights and which vocabulary can run. The check that reads them back from card memory shows the way
   there loses nothing. It does not show the card keeps them: card memory is the card's.
-- **An answer can be asked for with proof, and the proof is of the guest, not of the card.** A
-  question sent with a challenge is answered with a statement (both hashes, the tokens in and out,
-  the text) and the processor's report over the question and the statement, which the guest asks the
-  host to have made into a quote (`Uniml/Proof.lean`, `Kernel/Quote.lean` in silo-os). A quote that
-  checks out says a trust domain with those measurements made that statement for that question
-  after the challenge was chosen. It does not say the card did the arithmetic its programs
-  describe: in ordinary mode the host can change card memory under the guest, weights and
-  programs and results alike, and the statement would read the same. It does not say the question
-  or answer were private: neither is sealed, and both cross the host. The quote is the host's to
+- **An answer can be asked for with proof, and sealed to a key the quote vouches for.**
+  At boot `gpu-boot` draws an ephemeral 32-byte X25519 secret key from `Platform.random` (kept in
+  guest memory, never passed through `Nat` or `Int`). Asking for the key with a 32-byte challenge
+  (`'k'`) returns a 202-byte `UNIMLKEY1` statement (the public key, card mode `0` or `1`, and
+  SHA-256 hashes of weights, tokenizer, GSP `.fwimage`, GPU SPDM certificate chain, and GPU signed
+  measurement transcript), raw GPU evidence lines in confidential mode, and a TDX report and quote
+  (`Uniml/Proof.lean`, `Kernel/Quote.lean` in silo-os).
+  A question asked for proof in the clear (`'a'`) or sealed (`'e'`) produces a `UNIMLANS2`
+  statement carrying `mode`, the 32-byte challenge, all five hashes, the tokens in and out, and
+  the text, with `REPORTDATA = SHA-256(asked) ++ SHA-256(statement)`.
+  For `'e'`, questions and answers are sealed with silo-os's RFC 9180 HPKE Base (`Tls.Hpke`:
+  X25519, HKDF-SHA-256, ChaCha20-Poly1305; zero new C code, using silo-os's `mini-print`
+  constant-time `secret.c` for hosted executables and bare-metal EFI alike). The question travels
+  sealed to the guest's attested X25519 key (`info = "uniml sealed question v1"`, empty AAD)
+  carrying the 32-byte challenge and a fresh client reply X25519 public key; the answer
+  (`pace || statementV2`) travels back sealed to that reply key (`info = "uniml sealed answer v1"`,
+  `aad = challenge`), so no prompt, token IDs, answer text, pace, or cleartext statement crosses
+  the wire. Because the 32-byte secret challenge is embedded inside `statementV2`,
+  `REPORTDATA[32..64]` is hiding even for low-entropy answers.
+  `scripts/send-firmware` with `UNIML_SEAL=1` fetches `'k'` and runs `scripts/check-answer --key`
+  (requiring `mode = 1` by default) before sealing and sending the prompt. `scripts/check-answer`
+  is Python and not in the image; it trusts the quote verifier it is pointed at, verifies `RTMR1`
+  from the EFI image, verifies NVIDIA's pinned `L1 -> L2 -> L3 -> IK -> AK` P-384 certificate
+  chain (CA `BasicConstraints` and issuer/subject chaining) and AK P-384 ECDSA measurement
+  signature in confidential mode, and takes `MRTD` and `RTMR0` as it finds them. In ordinary mode
+  (`mode = 0`) the card vouches for nothing and `--require-cc` fails. The quote is the host's to
   make or withhold; a host that withholds it leaves the report, which only this machine can check.
-  Reports are made only of answers the guest gave, so asking for one lends out nothing but the
-  host's own quoting service. `scripts/check-answer` is Python and not in the image; it trusts the
-  quote verifier it is pointed at, and it works RTMR1 out from the image file but takes MRTD and
-  RTMR0 as it finds them.
+  Reports are made only of keys and answers the guest produced.
 - **The tokenizer's vocabulary is a file, like the weights.** Text is cut by Lean in the image, with
   Unicode tables that `scripts/unicode-classes` wrote. Which bytes join into which id comes from a
   file made by `scripts/pack-tokenizer`, to be hashed on arrival as the weights are. A wrong file
@@ -76,11 +90,17 @@ domain holds here, with these additions.
   code must never be given a secret key.
   The secret number of our half of the exchange is 48 bytes of the processor's randomness
   (`Platform.random`), taken as they come.
-- **The card's measurements are fetched and not judged.** In confidential mode the guest asks the
-  card what it runs, with a nonce, and checks the card's signature over the answer. Nothing
-  compares the 64 values with what NVIDIA publishes for a given firmware, and they are not in the
-  quote an answer comes with. Until one of those is done, a card running firmware NVIDIA has
-  withdrawn would not be noticed.
+- **The card's measurements and certificate chain are folded into the quote, and checked up to
+  NVIDIA's root.** In confidential mode `Start.start` fails if fetching or verifying the card's
+  measurements (`0x20800ad9`, `Exchange.measurements`) fails. The raw SPDM certificate chain and
+  signed 64-block measurement transcript are kept in `Running.cardProof`, hashed into `UNIMLKEY1`
+  and `UNIMLANS2` statements covered by the TDX quote, and returned alongside the quote.
+  `scripts/check-answer` verifies the full P-384 chain (`NVIDIA Device Identity CA` L1 -> L2 -> L3
+  -> IK -> AK, with CA constraints and issuer/subject matching) and the AK P-384 ECDSA signature
+  over `SHA-384(gpu-signed)` and parses all 64 DMTF measurement blocks. Still not checked by
+  default: OCSP/CRL revocation, certificate validity dates, board-level serial binding, and
+  comparing the 64 measurement digests against NVIDIA's published RIM unless `--gpu-rim` is
+  supplied.
 - **Card memory in confidential mode goes through the firmware and the enciphering copy engine.**
   The guest cannot read or write card memory directly there. Small writes (page tables, job
   descriptions, baked command lists, ring entries, put pointers) ask the firmware (`0x20800afa`,
@@ -96,13 +116,13 @@ domain holds here, with these additions.
   now live in protected card memory in confidential mode; only the copy channel's error/key-rotation
   notifier page (`errorNotifierMem`, which the firmware expects in system memory) remains in shared
   memory. The host still sees ciphertext, tags, lengths, timing, and doorbells.
-- **Messages to the firmware and card data are hidden in confidential mode, but prompts and answers
-  on the network are not yet sealed.** After the exchange every queue message, either way, is under
-  AES-256 in Galois/Counter Mode with keys only the guest and the card have. Qwen3-0.6B now runs in
-  confidential mode with weights, activations, command lists, and picked tokens kept off unprotected
-  shared memory, but prompts and answers still arrive and leave over TCP in the clear, and the
-  card's measurements and certificate chain are not yet folded into the answer's quote. Until those
-  land, the claim for a served answer stays at "proven what ran, not private".
+- **Messages to the firmware, card data, and sealed prompts/answers are hidden in confidential
+  mode.** After the SPDM exchange every GSP queue message either way is under AES-256-GCM with
+  keys only the guest and the card have; weights, activations, command lists, and picked tokens
+  stay in protected card memory or cross shared memory encrypted under copy-engine AES-256-GCM
+  keys; and prompts and answers using `'k'`/`'e'` cross TCP inside RFC 9180 HPKE envelopes bound
+  to the TDX quote and GPU attestation evidence. Cleartext endpoints (`'i'`, `'p'`, `'a'`) remain
+  available for testing and do not hide prompts or answers on the network.
 - **The cipher's inner loops are C on the processor's instructions.** AES-256 in Galois/Counter
   Mode in Lean alone takes about 50 microseconds a block, which made each request to the firmware
   in confidential mode cost 40 ms. `boot/cipher.c` does the two inner loops with the processor's
@@ -143,11 +163,12 @@ domain holds here, with these additions.
   that build, or compiles the source again and compares. The source is small enough to read.
 - **The card's firmware is NVIDIA's, closed, and not in the image.** `gpu-boot` is sent three files
   over TCP by whoever can reach its port, and hands them to the card. It checks their shape and
-  nothing else: every offset and length in them is checked before use, and one checksum that guards
-  against a damaged file. It is the card's own security processor that checks NVIDIA's signature on
-  the first of them, and that one which checks the rest. So the sender is not trusted, and neither
-  is the firmware by the guest: it runs on the card, not in the guest, and what it writes into the
-  shared queues is read as untrusted bytes, lengths checked. The quote does not cover the firmware.
+  one checksum guarding against a damaged file, and computes SHA-256 of the settled `.fwimage`
+  section to fold into `UNIMLKEY1` and `UNIMLANS2` statements (checked via `--firmware-gsp`). It
+  is the card's own security processor that checks NVIDIA's signature on the first image, and that
+  one which checks the rest; in confidential mode the card's signed SPDM measurements attest what
+  it actually booted. The firmware runs on the card, not in the guest, and what it writes into the
+  shared queues is read as untrusted bytes, lengths checked.
 - **Anyone who can reach the port can ask the model anything, and can use it up.** There is no
   check of who is asking, no limit on how much, and one question is answered at a time. A question
   can ask for at most the 1,024 positions the caches hold.
@@ -188,9 +209,11 @@ Two things in that list are weaker than the rest of silo-os and we say so plainl
   shared memory; the copy channel's `errorNotifierMem` page in shared memory; and the card's
   registers, which it can read and write as before. What nobody has checked: that the card in this
   mode keeps the host out of card memory. We saw only that the register window reads `bad0ac00`.
-  For the rest we have NVIDIA's word. Prompts and answers still cross TCP in the clear and the
-  card's attestation is not yet bound into the quote, so the claim for a served answer stays at
-  "proven what ran, not private".
+  For the rest we have NVIDIA's word. With `'k'`/`'e'` in confidential mode, prompts and answers
+  are HPKE-sealed end-to-end and both the guest's TDX quote and the card's NVIDIA-chained
+  measurement attestation are bound together and verified, subject to the remaining unchecked
+  items noted above (cert revocation/dates, default RIM comparison, MRTD from OVMF, and wire
+  length/timing side channels).
 - **In confidential mode a read of card memory changes it.** The firmware leaves what it read
   enciphered. Our side is written around that (`Uniml/Gpu/Rm.lean`): it never reads what it
   wrote. A mistake there does not leak anything, but it would silently hand a program wrong

@@ -68,6 +68,10 @@ structure Machine where
   arrived : UInt64 := 0
   /-- The firmware proper, found in what arrived: where, how long, and its two signatures. -/
   image : Option (UInt64 × Nat × ByteArray × ByteArray) := none
+  /-- SHA-256 of the GSP `.fwimage` section as settled. -/
+  firmwareHash : ByteArray := Uniml.Proof.zeroHash
+  /-- The guest's ephemeral X25519 sealing key pair, drawn at boot. -/
+  sealKey : Uniml.Proof.SealKey
   running : Option Running := none
   tried : Bool := false
   channelTried : Bool := false
@@ -120,16 +124,18 @@ def settle (m : Machine) (length : Nat) : IO Machine := do
     Hw.load (m.arrived + at_.toUInt64) bytes.toUSize
   let signature ← signed signatureNames.1
   let confidential ← signed signatureNames.2
-  -- Down to the page boundary below it, a megabyte at a time from the front, so that nothing is
-  -- written over before it has been read.
+  -- Down to the page boundary below it, a megabyte at a time from the front, hashing `.fwimage`
+  -- on the way so nothing is written over before it has been read.
   let down := imageAt % page
   let to := m.arrived + (imageAt - down).toUInt64
-  if down != 0 then
-    let step := 1 <<< 20
-    for i in [0:(imageBytes + step - 1) / step] do
-      let n := min step (imageBytes - i * step)
-      Hw.store (to + (i * step).toUInt64) (← Hw.load (to + (down + i * step).toUInt64) n.toUSize)
-  return { m with image := some (to, imageBytes, signature, confidential) }
+  let step := 1 <<< 20
+  let mut fwStream : Uniml.Sha256.Stream := {}
+  for i in [0:(imageBytes + step - 1) / step] do
+    let n := min step (imageBytes - i * step)
+    let chunk ← Hw.load (to + (down + i * step).toUInt64) n.toUSize
+    if down != 0 then Hw.store (to + (i * step).toUInt64) chunk
+    fwStream := fwStream.take chunk
+  return { m with image := some (to, imageBytes, signature, confidential), firmwareHash := fwStream.done }
 
 /-- Starts the card, saying each step on the console, and what came of it for whoever asked. -/
 def begin (m : Machine) : IO (Machine × String) := do
@@ -617,20 +623,24 @@ def askText (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let (m, _, _, answer, pace) ← answerText m body
   return (m, s!"{spelled answer}\n--\n{pace}\n")
 
-/-- A question asked for proof: 32 bytes the asker chose, then a question as `answerText` reads it.
-Answered with the text, the statement of what was done, and in a trust domain the processor's
-report of both (`Uniml/Proof.lean`). -/
-def askProved (m : Machine) (body : ByteArray) : IO (Machine × String) := do
-  if body.size < Uniml.Proof.challengeSize + 5 then fail "a question for proof with no challenge or no question"
-  let (m, went, came, answer, pace) ← answerText m (body.extract Uniml.Proof.challengeSize body.size)
-  let some (_, weights) := m.weights | fail "no weights"
-  let some (_, tokens) := m.tokens | fail "no tokenizer"
-  let statement := Uniml.Proof.statement weights tokens went came answer
-  let report ← Efi.report (Uniml.Proof.reportData body statement)
-  let told := s!"{spelled answer}\n--\n{pace}\nstatement: {hexOf statement}\n"
+/-- GPU attestation fields for statements and responses: mode byte (0 ordinary, 1 confidential),
+SHA-256 of the card's SPDM certificate chain, SHA-256 of (signed transcript || 96-byte signature),
+and the hex lines to attach to the response. -/
+def cardEvidence (m : Machine) : UInt8 × ByteArray × ByteArray × String :=
+  match m.running with
+  | some running =>
+    match running.cardProof with
+    | some cp =>
+      (1, Uniml.Sha256.hash cp.chain, Uniml.Sha256.hash (cp.signed ++ cp.signature),
+        s!"gpu-chain: {hexOf cp.chain}\ngpu-signed: {hexOf cp.signed}\ngpu-signature: {hexOf cp.signature}\n")
+    | none => (0, Uniml.Proof.zeroHash, Uniml.Proof.zeroHash, "")
+  | none => (0, Uniml.Proof.zeroHash, Uniml.Proof.zeroHash, "")
+
+/-- Formats a TDREPORT and asks the host quoting service to turn it into a quote. -/
+def quoteReport (m : Machine) (report : ByteArray) : IO (Machine × String) := do
   if report.size != 1024 then
-    return (m, told ++ "no report: this is not a trust domain, and nothing ties this answer to a machine\n")
-  let told := told ++ s!"report: {hexOf report}\n"
+    return (m, "no report: this is not a trust domain, and nothing ties this answer to a machine\n")
+  let told := s!"report: {hexOf report}\n"
   -- A report can be checked only on this machine. The host is asked to have it made into a quote,
   -- which can be checked anywhere; a host with no service for that says so, and the report stands
   -- for whoever can have it quoted themselves.
@@ -645,6 +655,52 @@ def askProved (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   | .quote bytes => return (m, told ++ s!"quote: {hexOf bytes}\n")
   | .refused why => return (m, told ++ s!"no quote: {why}\n")
   | .lost => return ({ m with quoteLost := true }, told ++ "no quote: the host took the request and did not finish it\n")
+
+/-- Attested sealing key request (`'k'`): 32-byte challenge in, `key-statement` (`UNIMLKEY1`),
+GPU attestation evidence (in confidential mode), and TDX report/quote out. -/
+def askKey (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  if body.size != Uniml.Proof.challengeSize then fail "a key request needs a 32-byte challenge"
+  let weights := match m.weights with | some (_, h) => h | none => Uniml.Proof.zeroHash
+  let tokens := match m.tokens with | some (_, h) => h | none => Uniml.Proof.zeroHash
+  let (mode, chainHash, measHash, gpuLines) := cardEvidence m
+  let ks := Uniml.Proof.keyStatement m.sealKey.publicKey mode weights tokens m.firmwareHash chainHash measHash
+  let report ← Efi.report (Uniml.Proof.keyReportData body ks)
+  let (m, qLines) ← quoteReport m report
+  return (m, s!"key-statement: {hexOf ks}\n{gpuLines}{qLines}")
+
+/-- A question asked for proof (`'a'`): 32 bytes the asker chose, then a question as `answerText`
+reads it. Answered with the text, the `UNIMLANS2` statement (including GPU attestation hashes in
+confidential mode), GPU evidence lines, and in a trust domain the processor's report and quote. -/
+def askProved (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  if body.size < Uniml.Proof.challengeSize + 5 then fail "a question for proof with no challenge or no question"
+  let challenge := body.extract 0 Uniml.Proof.challengeSize
+  let (m, went, came, answer, pace) ← answerText m (body.extract Uniml.Proof.challengeSize body.size)
+  let some (_, weights) := m.weights | fail "no weights"
+  let some (_, tokens) := m.tokens | fail "no tokenizer"
+  let (mode, chainHash, measHash, gpuLines) := cardEvidence m
+  let statement := Uniml.Proof.statementV2 mode challenge weights tokens m.firmwareHash chainHash measHash went came answer
+  let report ← Efi.report (Uniml.Proof.reportData body statement)
+  let (m, qLines) ← quoteReport m report
+  return (m, s!"{spelled answer}\n--\n{pace}\nstatement: {hexOf statement}\n{gpuLines}{qLines}")
+
+/-- A sealed question asked for proof (`'e'`): HPKE-sealed to `m.sealKey`, answered with an
+HPKE-sealed `UNIMLANS2` statement + pace (zero plaintext prompt/tokens/answer on the wire),
+GPU attestation evidence, and TDX report/quote. -/
+def askSealed (m : Machine) (body : ByteArray) : IO (Machine × String) := do
+  let some (challenge, replyPub, questionBody) := Uniml.Proof.openQuestion? m.sealKey body
+    | fail "sealed question did not open"
+  let (m, went, came, answer, pace) ← answerText m questionBody
+  let some (_, weights) := m.weights | fail "no weights"
+  let some (_, tokens) := m.tokens | fail "no tokenizer"
+  let (mode, chainHash, measHash, gpuLines) := cardEvidence m
+  let statement := Uniml.Proof.statementV2 mode challenge weights tokens m.firmwareHash chainHash measHash went came answer
+  let asked := challenge ++ questionBody
+  let report ← Efi.report (Uniml.Proof.reportData asked statement)
+  let ephem ← Platform.random 32
+  let some enclosed := Uniml.Proof.sealAnswer? ephem replyPub challenge pace.toUTF8 statement
+    | fail "could not seal the answer"
+  let (m, qLines) ← quoteReport m report
+  return (m, s!"sealed-answer: {hexOf enclosed}\n{gpuLines}{qLines}")
 
 /-- Takes what has arrived on a connection as far as it goes. -/
 partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) : IO (Machine × Option Upload × String) := do
@@ -671,7 +727,8 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       catch e => return (m, none, said ++ s!"FAILED: {words e}\n")
     if (kind == 'f'.toUInt8 || kind == 'b'.toUInt8) && want > 0 && want ≤ 1 <<< 20 then return ← feed m u rest said
     if kind == 't'.toUInt8 && want > 0 && want ≤ 16 <<< 20 then return ← feed m u rest said
-    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
+    if kind == 'k'.toUInt8 && want == Uniml.Proof.challengeSize then return ← feed m u rest said
+    if (kind == 'i'.toUInt8 || kind == 'p'.toUInt8 || kind == 'a'.toUInt8 || kind == 'e'.toUInt8) && want > 0 && want ≤ 1 <<< 16 then
       return ← feed m u rest said
     if kind == 'w'.toUInt8 && want ≥ 4096 && want % 4096 == 0 then
       try
@@ -721,13 +778,19 @@ partial def feed (m : Machine) (u : Upload) (bytes : ByteArray) (said : String) 
       else if u.kind == 'p'.toUInt8 then
         let (after, told) ← askText m u.held
         feed after {} rest (said ++ told)
+      else if u.kind == 'k'.toUInt8 then
+        let (after, told) ← askKey m u.held
+        feed after {} rest (said ++ told)
       else if u.kind == 'a'.toUInt8 then
         let (after, told) ← askProved m u.held
+        feed after {} rest (said ++ told)
+      else if u.kind == 'e'.toUInt8 then
+        let (after, told) ← askSealed m u.held
         feed after {} rest (said ++ told)
       else
         let settled ← settle m u.want
         let bytes := match settled.image with | some (_, n, _, _) => n | none => 0
-        feed settled {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}\n")
+        feed settled {} rest (said ++ s!"firmware: {u.want} bytes, of which the image is {bytes}, SHA-256 {hexOf settled.firmwareHash}\n")
     catch e => return (m, none, said ++ s!"refused: {words e}\n")
 
 def service : Service Machine Upload where
@@ -760,5 +823,8 @@ def main : IO UInt32 := do
     place := (at_[7]! <<< 8 ||| at_[8]! <<< 3 ||| at_[9]!).toUInt32,
     identity := ← Hw.config index 0 4, board := ← Hw.config index 0x2c 4,
     revision := (← Hw.config index 8 4) &&& 0xff }
-  say s!"gpu-boot: registers at {hex seat.registers.toNat 12}, memory at {hex seat.memory.toNat 12}, place {hex seat.place.toNat 4}"
-  Net.serve 5005 service { card, seat }
+  let secret ← Platform.random 32
+  if secret.size != 32 then say "gpu-boot: no randomness for the sealing key"; return 1
+  let sealKey := Uniml.Proof.SealKey.of secret
+  say s!"gpu-boot: registers at {hex seat.registers.toNat 12}, memory at {hex seat.memory.toNat 12}, place {hex seat.place.toNat 4}, sealing key {hexOf sealKey.publicKey}"
+  Net.serve 5005 service { card, seat, sealKey }

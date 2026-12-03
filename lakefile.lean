@@ -52,10 +52,23 @@ target cipherHosted pkg : System.FilePath := do
   buildO (pkg.buildDir / "rt" / "cipher_hosted.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
 
+/-- The unikernel's two constant-time functions for secrets (`Secret.lean`, over `Mini/Secret.lean`)
+printed as C by `silo-os`'s `mini-print` and compiled for hosted executables. The EFI image build
+prints them with the rest of the minimal runtime (`scripts/build-efi`). -/
+target secretHosted pkg : System.FilePath := do
+  let some printer ← findLeanExe? `«mini-print» | error "no mini-print"
+  let printed ← (← printer.fetch).mapM fun exe => do
+    let c := pkg.buildDir / "printed" / "secret.c"
+    IO.FS.createDirAll (pkg.buildDir / "printed")
+    IO.FS.writeFile c (← captureProc { cmd := exe.toString, args := #["secret"] })
+    return c
+  buildO (pkg.buildDir / "printed" / "secret.o") printed
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
 /-- Starts the card's firmware from files sent to it over TCP, and says what the firmware reports. -/
 lean_exe «gpu-boot» where
   root := `GpuBoot
-  moreLinkObjs := #[platformHosted, efiHosted, secondHosted, cipherHosted]
+  moreLinkObjs := #[platformHosted, efiHosted, secondHosted, cipherHosted, secretHosted]
 
 /-- Reads the three firmware files as the image would, as an ordinary process, and says what it finds. -/
 lean_exe «firmware-check» where
@@ -70,6 +83,7 @@ lean_exe «gpu-probe» where
 /-- Checks of what running a model needs that can be made without a card. -/
 lean_exe «model-check» where
   root := `ModelCheck
+  moreLinkObjs := #[secretHosted]
 
 /-- Checks of the cryptography written here against published examples. -/
 lean_exe «crypto-check» where

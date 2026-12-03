@@ -282,6 +282,56 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **Sealed Q&A with dual TDX + H100 attestation verified end-to-end in confidential mode.**
+  2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
+  10de:2321, host TDX QGS quoting service), `bash /data/gpu-trial/cc-prove-try.sh 78 240`
+  (`CC mode is off` verified afterwards).
+  - What changed (`Uniml/Gpu/Exchange.lean`, `Uniml/Gpu/Start.lean`, `Uniml/Proof.lean`,
+    `GpuBoot.lean`, `ModelCheck.lean`, `lakefile.lean`, `scripts/check-answer`,
+    `scripts/send-firmware`):
+    - `Exchange.Keys` keeps raw `chainBytes` and `Exchange.CardProof` stores the card's SPDM
+      certificate chain, signed measurement transcript, 96-byte P-384 signature, and 64 DMTF
+      measurement blocks; `Start.start` now fails hard in confidential mode if measurements fail
+      and keeps `cardProof` in `Running`.
+    - `GpuBoot.lean` hashes `.fwimage` (`SHA-256 574c85de...5c28`) in `settle`, draws an ephemeral
+      X25519 key pair at boot (`Platform.random 32`, `Tls.X25519.publicKey`), serves `'k'`
+      (`UNIMLKEY1`, 202 B) and `'e'` (HPKE-sealed prompt & answer using silo-os's RFC 9180
+      `Tls.Hpke`, zero new C code, `mini-print` `secret.c` linked via `lakefile.lean`), and
+      upgrades `'a'` to `UNIMLANS2` (carrying mode, challenge, weights, tokenizer, GSP firmware,
+      GPU chain, and GPU measurement hashes).
+    - `scripts/send-firmware` (`UNIML_SEAL=1`) fetches `'k'`, runs `scripts/check-answer --key`
+      (requiring `mode = 1` unless `UNIML_ALLOW_ORDINARY=1`) before sending any prompt, seals the
+      question (`info = "uniml sealed question v1"`), and verifies + decrypts `sealed-answer:`
+      (`info = "uniml sealed answer v1"`, `aad = challenge`).
+    - `scripts/check-answer` verifies `UNIMLKEY1`, `UNIMLANS2` (cleartext and sealed), legacy
+      `UNIMLANS1`, `--require-cc`, `--firmware-gsp`, `--gpu-rim`, NVIDIA's pinned P-384 chain
+      (`L1 -> L2 -> L3 -> IK -> AK` with CA constraints and issuer/subject matching), and the AK
+      P-384 ECDSA measurement signature over strict SPDM 1.1 / DMTF framing.
+  - Confidential-mode proof run 78 (`cc-prove-try.sh 78 240`, zero runtime firmware asserts):
+    - `'k'` quote (5,243 B) and `'e'` quote (5,243 B) both verified up to Intel's SGX Root CA for
+      a non-debug trust domain (`check-quote.mjs`); `RTMR1` matched `BOOTX64.EFI` Authenticode
+      SHA-384 (`79b1ff3a...b9c`) replay.
+    - Real H100 certificate chain (1,542 B, 2 card certs) verified up to `NVIDIA Device Identity CA`;
+      64-block SPDM P-384 measurement signature (27 non-zero blocks, SHA-384 `accc682b1d29f70c...`)
+      verified; weights, tokenizer, and GSP `.fwimage` (`574c85de...5c28`) hashes all matched.
+    - Raw `cc-prove-78.ans.txt` verified to carry zero plaintext prompt/answer/statement; opened
+      under `--reply-key` to a sensible three-sentence Rayleigh-scattering answer (23 tokens in,
+      60 out; cold first prompt 375 ms, 59 more in 237 ms).
+    - Tampering real H100 `gpu-chain`, `gpu-signed`, `gpu-signature`, or passing a wrong
+      `--reply-key` all failed verification as expected.
+  - Ordinary-mode proof and regression (2026-12-03, same machine):
+    - `bash /data/gpu-trial/prove-try.sh 79`: `UNIMLANS2` (`mode = 0`), TDX quote + `RTMR1` +
+      weights/tokens/GSP `.fwimage` hashes all held; `--require-cc`, tampered question, and
+      tampered challenge all failed.
+    - `bash /data/gpu-trial/rebuild-try.sh 80`: **128 of 128 PyTorch fp32 ids** (66 of 128 bf16)
+      at 179 prompt / **382 generated tokens a second** (`copyTrial` 29 / 22 us).
+    - `lake build`, `lake exe model-check` (v1, v2, key, and HPKE cross-checked against Python),
+      `lake exe crypto-check`, and `python3 /data/gpu-trial/test-seal-python.py` (all 221 OpenSSL
+      HPKE vectors + synthetic chain/measurement/RIM + mock TCP server e2e) all passed.
+  - Not run: verifying the 64 H100 measurement blocks against a published NVIDIA RIM file
+    (`--gpu-rim` tested against synthetic records only); certificate OCSP/CRL revocation or
+    validity-date checks; MRTD worked out from `OVMF.fd`; two sealed answers on one start; a
+    long context past position 255 in confidential mode.
 - **Qwen3-0.6B runs end-to-end in confidential mode from the unikernel, past 333 tokens a second.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
   10de:2321), two consecutive starts: `bash /data/gpu-trial/cc-qwen-try.sh 75 240 "Explain in three sentences why the sky is blue."`
@@ -486,8 +536,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 
 ## Not run
 
-- The card's measurements held against anything: they are fetched and their signature checked,
-  no more.
+- The card's measurements held against NVIDIA's published RIM: they are folded into the TDX quote
+  and their P-384 chain and signature are verified in `scripts/check-answer`, and `--gpu-rim` is
+  implemented and unit-tested, but no official NVIDIA RIM file for firmware 570.144 was compared.
 - Qwen in confidential mode past position 255 (the reference prompt + 128 ids used 151 positions,
   and the text prompt used 82; the `att_scores` bucket resize past 255 has not been triggered in
   confidential mode).
@@ -505,11 +556,8 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
   one pair run, many prompts.
 - Each stage's numbers from the unikernel against PyTorch's. Only the ids were compared. Stage by
   stage was done on Linux with the same encodings (`trial/qwen-fast/README.md`).
-- The faster set from the unikernel with a quote, or with the card in confidential mode. It ran
-  in ordinary mode only, on the reference prompt and one question in text.
 - A bf16 run of our own, to see whether it follows the bf16 reference past the 66th id.
-- A question or an answer over a sealed connection: both cross the network in the clear.
-- Two answers with proof on one start; a host with no quoting service, or one
+- Two sealed answers with proof on one start; a host with no quoting service, or one
   that takes the request and never finishes; MRTD and RTMR0 worked out from the firmware.
 - The tokenizer on texts chosen to break it. The 76 were written by hand. Unicode
   here is 16.0; the reference's regular expression library may be on another version, and a letter
@@ -541,7 +589,9 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
    and their signature checked, card memory reached by way of the firmware (`cpuCacheAttrib = 1`),
    the cipher made quick, a compute channel and compiled programs launched and right, enciphering
    copy-engine transfer both ways (`Copier.send` and `Copier.bring`), `mthdbufMem` in card memory,
-   and Qwen3-0.6B running end-to-end with 128/128 PyTorch fp32 ids at 353 to 398 tokens a second.
-   Next: folding the card's measurements, certificate chain and firmware hash into the quote, and
-   sealing questions and answers end-to-end (`'k'`/`'e'`).
+   Qwen3-0.6B running end-to-end with 128/128 PyTorch fp32 ids at 353 to 398 tokens a second, and
+   end-to-end HPKE-sealed Q&A (`'k'`/`'e'`) with GPU certificate chain, 64 signed measurements, and
+   GSP `.fwimage` hash folded into the TDX quote and verified in `scripts/check-answer`.
+   Next: comparing the 64 H100 measurement blocks against NVIDIA's published RIM, MRTD from OVMF,
+   long contexts past position 255, and Qwen3-4B.
 4. Speed, against the tables above.
