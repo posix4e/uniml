@@ -725,11 +725,14 @@ def osSystemPrompt : String :=
 def osAppPrompt : String :=
   "You are the GUI app synthesizer of unimlOS. " ++
   "Output ONLY a compact, complete, self-contained HTML5 document (<!doctype html><html>...</html>) with inline <style> and <script>. " ++
-  "Write concise CSS and short clean JS with ZERO code comments so the entire file finishes cleanly under 1400 tokens. " ++
-  "Use a sleek dark OS palette (#121514 background, #1a1e1c cards, #e9ebe7 text, #43c59e accent) and a responsive height:100vh layout with no page overflow. " ++
-  "NEVER call alert(), confirm(), or prompt(); display inline status or banner elements in the DOM instead. " ++
-  "Bind all controls cleanly, work offline with zero external URLs, CDNs, images, or fetch() calls, and emit zero markdown code fences or commentary. " ++
-  "Apps needing OS inference or new windows may call await window.unimlOS.ask(prompt, { maxNew: 256 }) or window.unimlOS.openApp(prompt, title)."
+  "Write concise CSS and short bug-free JS with ZERO code comments so the entire file finishes cleanly under 1800 tokens. " ++
+  "Use a sleek dark OS palette (#121514 background, #1a1e1c cards, #e9ebe7 text, #43c59e accent) and a normal-flow flex column layout (height:100vh;display:flex;flex-direction:column;overflow:hidden) with a non-overlapping HUD header, centered stage, and footer controls — NEVER place position:fixed or overlapping text on top of <canvas> or <svg>. " ++
+  "Never overwrite HUD score/level/best container innerHTML; update dedicated spans via textContent. " ++
+  "For games: start with non-zero velocity or wait in a visible 'Ready' state before checking collisions (NEVER run self-collision checks when velocity is (0,0)), block 180-degree reversals, spawn targets on free cells, update tick speed dynamically as levels increase, and support both keyboard (Arrow/WASD) and clickable controls. " ++
+  "NEVER call alert(), confirm(), or prompt(); use DOM overlays or status bars instead. " ++
+  "Unlock WebAudio via audioCtx.resume() on user click. Persist scores or state via localStorage or await window.unimlOS.kvGet/kvSet. " ++
+  "Work offline with zero external URLs, CDNs, images, or fetch() calls, and emit zero markdown fences or commentary. " ++
+  "Apps needing AI, new windows, or workspace files may call await window.unimlOS.ask(prompt, { maxNew: 256 }), window.unimlOS.openApp(prompt, title), or await window.unimlOS.fs.{list,read,write}."
 
 def osKernelPrompt : String :=
   "You are the unimlOS Neural Assistant. " ++

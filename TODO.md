@@ -322,9 +322,13 @@ and survives until it is set back. Both directions worked.
         - *Retro Snake*: 256 in, 1,440 out (`pos=1696/8192`), 1,366 ms (187 tok/s) / 8,625 ms (166 tok/s), 4,791 chars.
         - *Compound Interest + Chart*: 260 in, 1,095 out (`pos=1355/8192`), 1,406 ms (184 tok/s) / 6,399 ms (170 tok/s), 3,755 chars.
         - *Unit Converter*: 259 in, 1,053 out (`pos=1312/8192`), 1,460 ms (177 tok/s) / 6,116 ms (172 tok/s), 3,479 chars.
-  - Not run: Qwen3-4B KV fill from position 1,745 to 8,192 (or chunked `> 1,333`-token prompts on
-    4B); live browser `unimlOS` GUI click-through against the restarted H100 daemon for the updated
-    `osAppPrompt` + UX changes; official NVIDIA RIM comparison for firmware `570.144`.
+    - **`unimlOS` v2 hybrid flagship apps, capability-gated `/home/user` VFS, sandbox `localStorage` & runtime error capture (`cc-os-polish-try.sh 89` + `test-os-web.mjs`, `CC mode is off` verified afterwards)**:
+      - Updated `osAppPrompt` in `GpuBoot.lean` to enforce normal-flow flex HUD/stage/footer layout (no overlapping `position: fixed` overlays), safe idle/velocity state checks, dynamic speed scaling, and `localStorage` / `window.unimlOS.kvGet`/`kvSet`/`fs` usage; rebuilt `BOOTX64.EFI` (`lake build gpu-boot` 161 jobs, `scripts/build-efi tdx gpu-boot`, `lake exe model-check`, `lake exe crypto-check`).
+      - Extended `docs/os.js` (`normalizeVfsPath`, `VFS_MAX_FILE_BYTES`, `buildSandboxedAppDoc` `localStorage`/`sessionStorage` shim mirrored to parent, `unimlOS:runtimeError` telemetry, and `window.unimlOS.fs.{list,read,write,rm}`), added curated `docs/os-apps.js` flagship apps (`Neon Snake`, `Neural Synth`, workspace-backed `AI Notes & Writer`, and `Neural Files` explorer with `"Build App from File"`), and updated `docs/os.html` (in-browser VFS, capability permission prompts for untrusted iframes, `"Auto-Fix with AI"` error banner, `"Save"` to `/home/user/apps/*.html` + pinned desktop icons, live dock window taskbar + `"Cascade"`, VFS-aware Terminal & Assistant, and updated `THREAT_MODEL.md` / `docs/index.html`).
+      - `node /data/gpu-trial/test-os-web.mjs` and `python3 /data/gpu-trial/test-seal-python.py` passed all checks (including `normalizeVfsPath` traversal rejection, sandbox `localStorage`/`fs` shim injection, and all 4 `os-apps.js` catalog entries).
+      - `cc-os-polish-try.sh 89` (`CC mode is off` restored afterwards): weights arrived in 146,901 ms at 52 MiB/s (readback 63,001 ms, set up in 67 ms); `'k'` (`RTMR1` `9fb30d2eb0fde7ec...`, `mode = 1`) and all 3 Suggested Apps passed `verify_os_turn --require-cc` under 2,560 tokens with zero cleartext on wire (`Retro Snake` 490 in / 1,428 out / `pos=1918/8192` / 159 tok/s; `Compound Interest + Chart` 436 in / 1,588 out / `pos=2024/8192` / 159 tok/s; `Unit Converter` 435 in / 1,739 out / `pos=2174/8192` / 157 tok/s).
+  - Not run: Qwen3-4B KV fill from position 2,175 to 8,192 (or chunked `> 1,333`-token prompts on
+    4B); official NVIDIA RIM comparison for firmware `570.144`.
 
 - **Qwen3-4B runs end-to-end in ordinary and confidential mode at 209 / 202 tokens a second with 128/128 reference IDs.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL

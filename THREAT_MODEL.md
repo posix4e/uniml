@@ -66,6 +66,14 @@ domain holds here, with these additions.
   the existing KV cache (`osNeedsToken` + turn boundary) up to the 8,192-position limit, rewinding
   speculative batch positions past a stop token in `Qwen.generateMore`. `went` in `statementV2`
   records the tokens fed on that turn, and `pace` starts with `pos=<used>/<most>; `.
+  The browser desktop (`docs/os.html`, `docs/os.js`, `docs/os-apps.js`) isolates all generated and
+  flagship HTML5 apps inside `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (opaque origin,
+  no `allow-same-origin`, `SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:;"`).
+  Apps have no access to parent HPKE keys, quotes, or DOM, and receive a scoped `localStorage`/`sessionStorage`
+  shim plus a `bridgeToken`-checked `window.unimlOS` `postMessage` bridge (`ask`, `openApp`, `kvGet`/`kvSet`, `fs.{list,read,write,rm}`).
+  Untrusted generated apps must pass an inline user capability prompt before `fs` or `openApp` syscalls run;
+  paths are normalized under `/home/user` (`normalizeVfsPath`, rejecting `..`, NUL bytes, and >256 KiB writes),
+  and the workspace VFS stays strictly in the user's browser storage (never exposed to `scripts/os-server.py`).
   `scripts/send-firmware` with `UNIML_SEAL=1` fetches `'k'` and runs `scripts/check-answer --key`
   (requiring `mode = 1` by default) before sealing and sending the prompt. `scripts/check-answer`
   is Python and not in the image; it trusts the quote verifier it is pointed at, verifies `RTMR1`

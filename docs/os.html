@@ -178,6 +178,26 @@
     padding: 6px 12px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--line);
     font-size: 0.79rem; font-weight: 600;
   }
+  .err-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 6px 12px; background: var(--bad-bg); color: var(--bad); border-bottom: 1px solid var(--line);
+    font-size: 0.78rem; font-weight: 600;
+  }
+  .perm-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 7px 12px; background: var(--good-bg); color: var(--ink); border-bottom: 1px solid var(--line);
+    font-size: 0.78rem;
+  }
+  .perm-bar .perm-acts { display: flex; gap: 5px; align-items: center; }
+  .dock-win-btn {
+    font: 500 0.75rem var(--mono); padding: 4px 9px; border-radius: 6px;
+    background: var(--paper); color: var(--soft); border: 1px solid var(--line); max-width: 170px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dock-win-btn.active { border-color: var(--accent); color: var(--ink); background: var(--good-bg); }
+  .dock-win-btn.min { opacity: 0.75; border-style: dashed; }
+  .desk-pinned { display: flex; flex-direction: column; gap: 8px; }
+  .desk-icon.pinned { border-color: rgba(67, 197, 158, 0.35); }
 
   /* Built-in window interiors */
   .scroll-pad { flex: 1 1 auto; overflow-y: auto; padding: 12px 14px; }
@@ -300,6 +320,7 @@
       </span>
     </div>
     <div class="os-right">
+      <button type="button" class="pill click" id="cascadeBtn" title="Cascade open windows">Cascade</button>
       <button type="button" class="pill click" id="trustPill" title="Open Attestation & Wire Inspector">verifying… · inspect</button>
       <a href="index.html" class="pill" style="text-decoration:none">Overview</a>
     </div>
@@ -359,12 +380,17 @@
       </button>
       <button type="button" class="desk-icon" id="iconSnake">
         <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg>
-        <span>Retro Snake</span>
+        <span>Neon Snake</span>
       </button>
       <button type="button" class="desk-icon" id="iconSynth">
         <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Synth</span>
+        <span>Neural Synth</span>
       </button>
+      <button type="button" class="desk-icon" id="iconFiles">
+        <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>Files</span>
+      </button>
+      <div id="pinnedIcons" class="desk-pinned"></div>
     </nav>
 
     <div class="empty-state" id="emptyState">
@@ -374,10 +400,11 @@
         <p>Every prompt, generated HTML5 app, and Linux shell turn is <strong>HPKE-sealed in your browser</strong>
           and verified locally against an <strong>Intel TDX quote</strong> and <strong>NVIDIA H100 P-384 SPDM
           attestation</strong>. Apps run inside locked <code>sandbox="allow-scripts"</code> iframes with
-          <code>window.unimlOS</code> syscalls.</p>
+          <code>window.unimlOS</code> syscalls and a private client-side workspace.</p>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
-          <button type="button" id="emptySnake">Build Retro Snake</button>
+          <button type="button" id="emptySnake">Build Retro Snake (AI)</button>
           <button type="button" id="emptyNotes" class="secondary">Open AI Notes</button>
+          <button type="button" id="emptyFiles" class="secondary">Open Files</button>
           <button type="button" id="emptyTerm" class="secondary">Open Terminal</button>
         </div>
       </div>
@@ -393,10 +420,11 @@
     <div class="dock">
       <div class="dock-apps">
         <button type="button" class="dock-btn" id="dockStudio">App Studio</button>
-        <button type="button" class="dock-btn" id="dockNotes">AI Notes &amp; Writer</button>
+        <button type="button" class="dock-btn" id="dockNotes">AI Notes</button>
+        <button type="button" class="dock-btn" id="dockFiles">Files</button>
         <button type="button" class="dock-btn" id="dockAssistant">Neural Assistant</button>
         <button type="button" class="dock-btn" id="dockTerminal">Linux Terminal</button>
-        <button type="button" class="dock-btn" id="dockTelemetry">Trust &amp; Telemetry</button>
+        <button type="button" class="dock-btn" id="dockTelemetry">Trust</button>
       </div>
       <div class="dock-minimized" id="dockMin"></div>
     </div>
@@ -451,6 +479,7 @@
 <script src="verify.js"></script>
 <script src="seal.js"></script>
 <script src="os.js"></script>
+<script src="os-apps.js"></script>
 <script>
 (() => {
   const el = (id) => document.getElementById(id);
@@ -464,6 +493,8 @@
   const { hex } = TdxQuote;
   const {
     KNOWN_MODELS,
+    VFS_MAX_FILE_BYTES,
+    normalizeVfsPath,
     verifyKeyResponse,
     verifyAnswerResponse,
     buildOsRequest,
@@ -472,6 +503,7 @@
     fetchKey,
     sendSealedFrame,
   } = UnimlOs;
+  const { CATALOG } = UnimlOsApps;
 
   const defaultRelay = /^https?:/i.test(window.location.origin)
     ? window.location.origin
@@ -480,13 +512,13 @@
 
   // ---- Suggested app catalog & shuffle pool
   const PRIMARY_SUGGESTIONS = [
-    { label: "Retro Snake", prompt: "Build a playable Retro Snake arcade game with arrow keys, score, high score, speed levels, and pause/restart." },
+    { label: "Retro Snake", prompt: "Build a playable Retro Snake game using a flex column layout (header HUD bar with Score, Best, Level above a 400x400 canvas, footer buttons below — zero fixed/overlapping overlays). Start in a visible Ready state until Arrow/WASD or Start; prevent self-collision when dx===0&&dy===0, scale speed dynamically, and save Best score in localStorage." },
     { label: "Polyphonic Synth", prompt: "Build an interactive polyphonic WebAudio synthesizer with piano keyboard, waveform selector, filter cutoff, ADSR sliders, and live waveform canvas." },
     { label: "Compound Interest + Chart", prompt: "Build a compound interest calculator with principal, monthly contribution, rate, years sliders, summary KPIs, and an interactive SVG growth chart." },
     { label: "Pixel Paint", prompt: "Build a 16x16 pixel art paint studio with color palette, brush, eraser, fill bucket, grid toggle, and PNG data-URL preview/export." },
     { label: "Pomodoro + Chimes", prompt: "Build a Pomodoro focus timer with 25/5/15 presets, circular SVG progress ring, session counter, task list, and WebAudio gentle completion chimes." },
     { label: "3D Wireframe Cube", prompt: "Build an interactive 3D wireframe polyhedron viewer on HTML5 Canvas with mouse drag rotation, auto-spin, FOV slider, and shape switcher (cube, octahedron, torus)." },
-    { label: "Kanban Board", prompt: "Build a Kanban task board with To Do, In Progress, Done columns, add/delete/move cards, priority tags, and live column counts." },
+    { label: "Kanban Board", prompt: "Build a Kanban task board with To Do, In Progress, Done columns, add/delete/move cards, priority tags, and live column counts saved in localStorage." },
     { label: "Unit Converter", prompt: "Build an instant scientific unit converter covering length, mass, temperature, speed, data storage, and time with live multi-unit readout." },
   ];
   const EXTRA_SUGGESTIONS = [
@@ -502,83 +534,118 @@
   const ALL_SUGGESTIONS = [...PRIMARY_SUGGESTIONS, ...EXTRA_SUGGESTIONS];
   let suggestOffset = 0;
 
-  // Built-in local sandboxed app wired to window.unimlOS.ask()
-  const BUILTIN_NOTES_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<style>
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; background: #fffdf9; color: #1b1d1c; padding: 14px; display: flex; flex-direction: column; height: 100vh; gap: 10px; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #1a1e1c; color: #e9ebe7; }
-    textarea, input, pre { background: #0e1110 !important; color: #e9ebe7 !important; border-color: #2c3330 !important; }
-    button.sec { background: #121514 !important; color: #e9ebe7 !important; border-color: #2c3330 !important; }
-  }
-  .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  button { font: 600 12px system-ui, sans-serif; padding: 6px 11px; border-radius: 7px; border: 1px solid #0f6b52; background: #0f6b52; color: #fff; cursor: pointer; }
-  button.sec { background: #f6f4ef; color: #1b1d1c; border-color: #dcd8cd; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: 1; min-height: 0; }
-  @media (max-width: 580px) { .split { grid-template-columns: 1fr; } }
-  .pane { display: flex; flex-direction: column; gap: 5px; min-height: 0; }
-  .pane label { font: 600 11px ui-monospace, monospace; text-transform: uppercase; color: #5d635f; }
-  textarea, pre { flex: 1; margin: 0; padding: 10px; border-radius: 8px; border: 1px solid #dcd8cd; background: #f0ede5; font: 13px/1.5 ui-monospace, monospace; resize: none; overflow: auto; white-space: pre-wrap; }
-  .status { font: 11px ui-monospace, monospace; color: #5d635f; }
-</style>
-</head>
-<body>
-  <div class="bar">
-    <button id="bRewrite">Rewrite</button>
-    <button id="bSummarize">Summarize</button>
-    <button id="bBrainstorm">Brainstorm</button>
-    <button id="bTasks">Extract Tasks</button>
-    <input id="custom" type="text" placeholder="Custom instruction…" style="flex:1;min-width:140px;padding:6px 9px;border-radius:7px;border:1px solid #dcd8cd;background:#f0ede5;font:12px system-ui">
-    <button id="bAsk" class="sec">Ask unimlOS</button>
-  </div>
-  <div class="split">
-    <div class="pane">
-      <label for="notes">Scratchpad</label>
-      <textarea id="notes" placeholder="Write notes, draft text, or meeting bullets here…">Ship verified confidential inference on H100 CC with 8K KV cache, sandboxed GUI apps, and zero plaintext on the relay.</textarea>
-    </div>
-    <div class="pane">
-      <label>Attested Output (via window.unimlOS.ask)</label>
-      <pre id="out">Click Rewrite, Summarize, Brainstorm, or Extract Tasks to run an HPKE-sealed syscall.</pre>
-    </div>
-  </div>
-  <div class="status" id="st">Ready — sandboxed iframe calling window.unimlOS.ask()</div>
-<script>
-  const notes = document.getElementById("notes");
-  const out = document.getElementById("out");
-  const st = document.getElementById("st");
-  const custom = document.getElementById("custom");
-  const [bRewrite, bSummarize, bBrainstorm, bTasks, bAsk] =
-    ["bRewrite", "bSummarize", "bBrainstorm", "bTasks", "bAsk"].map((id) => document.getElementById(id));
-  const btns = [bRewrite, bSummarize, bBrainstorm, bTasks, bAsk];
-  async function runAction(instruction) {
-    const src = notes.value.trim();
-    const prompt = src ? instruction + "\\n\\nText:\\n" + src : instruction;
-    btns.forEach((b) => b.disabled = true);
-    st.textContent = "Calling window.unimlOS.ask() (HPKE + H100 CC)…";
+  // ---- Persistent Client-Side Virtual Filesystem (/home/user) & App Storage
+  const VFS_STORAGE_KEY = "unimlOS.vfs.v1";
+  const APP_LS_KEY = "unimlOS.ls.v1";
+  const DEFAULT_VFS = {
+    "/home/user/welcome.md":
+      "# Welcome to unimlOS\n\n" +
+      "- **HPKE + Dual Attestation**: Every prompt, generated HTML5 app, and shell command runs inside Intel TDX + NVIDIA H100 CC.\n" +
+      "- **Workspace (/home/user)**: Shared safely across Neural Files, AI Notes, and capability-approved apps via `window.unimlOS.fs`.\n" +
+      "- **Try it**: Open `/home/user/budget.csv` in Files and click **Build App from File**!\n",
+    "/home/user/todo.txt":
+      "[ ] Try Neon Snake high score persistence\n" +
+      "[ ] Generate an interactive chart from /home/user/budget.csv\n" +
+      "[ ] Compose an arpeggio in Neural Synth\n" +
+      "[ ] Inspect TDX + NVIDIA P-384 attestation quotes\n",
+    "/home/user/budget.csv":
+      "category,monthly_usd,target_usd,notes\n" +
+      "Compute & GPU,420,400,TDX confidential node\n" +
+      "Housing,1850,1850,Fixed rent\n" +
+      "Groceries,540,500,Weekly market\n" +
+      "Utilities,165,180,Power + fiber\n" +
+      "Dining & Coffee,210,160,Cut back slightly\n" +
+      "Savings,900,850,Index reserve\n",
+  };
+
+  function loadJsonStore(key, fallback) {
     try {
-      const res = await window.unimlOS.ask(prompt, { maxNew: 512, osMode: 2 });
-      out.textContent = res.text;
-      st.textContent = "Verified reply · " + (res.pace || "");
-    } catch (err) {
-      out.textContent = "Error: " + (err && err.message ? err.message : String(err));
-      st.textContent = "Syscall failed";
-    } finally {
-      btns.forEach((b) => b.disabled = false);
-    }
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return typeof fallback === "function" ? fallback() : { ...fallback };
   }
-  bRewrite.onclick = () => runAction("Rewrite the text below clearly and concisely:");
-  bSummarize.onclick = () => runAction("Summarize the key points in 3 concise bullet points:");
-  bBrainstorm.onclick = () => runAction("Brainstorm 5 concrete ideas or next steps based on:");
-  bTasks.onclick = () => runAction("Extract an actionable checklist of tasks from:");
-  bAsk.onclick = () => { if (custom.value.trim()) runAction(custom.value.trim()); };
-<\/script>
-</body>
-</html>`;
+
+  function saveJsonStore(key, obj) {
+    try { window.localStorage.setItem(key, JSON.stringify(obj)); } catch {}
+  }
+
+  const vfsFiles = new Map(Object.entries(loadJsonStore(VFS_STORAGE_KEY, () => ({ ...DEFAULT_VFS }))));
+  if (vfsFiles.size === 0) {
+    for (const [k, v] of Object.entries(DEFAULT_VFS)) vfsFiles.set(k, v);
+  }
+  const appStorageMap = loadJsonStore(APP_LS_KEY, () => ({}));
+
+  function persistVfs() {
+    saveJsonStore(VFS_STORAGE_KEY, Object.fromEntries(vfsFiles.entries()));
+  }
+
+  function vfsList(dir = "/home/user") {
+    const base = normalizeVfsPath(dir);
+    const prefix = base === "/" ? "/" : base + "/";
+    const out = [];
+    for (const [p, content] of vfsFiles.entries()) {
+      if (p === base || p.startsWith(prefix)) {
+        out.push({ path: p, isDir: false, size: String(content).length });
+      }
+    }
+    out.sort((a, b) => a.path.localeCompare(b.path));
+    return out;
+  }
+
+  function vfsRead(rawPath) {
+    const p = normalizeVfsPath(rawPath);
+    if (!vfsFiles.has(p)) throw new Error("file not found: " + p);
+    return { path: p, content: vfsFiles.get(p) };
+  }
+
+  function vfsWrite(rawPath, content) {
+    const p = normalizeVfsPath(rawPath);
+    const txt = String(content == null ? "" : content);
+    if (new TextEncoder().encode(txt).length > VFS_MAX_FILE_BYTES) {
+      throw new Error("file exceeds 256 KiB limit");
+    }
+    vfsFiles.set(p, txt);
+    persistVfs();
+    renderPinnedIcons();
+    return { path: p, size: txt.length };
+  }
+
+  function vfsRm(rawPath) {
+    const p = normalizeVfsPath(rawPath);
+    const existed = vfsFiles.delete(p);
+    persistVfs();
+    renderPinnedIcons();
+    return { path: p, removed: existed };
+  }
+
+  function vfsWorkspaceHint(promptText) {
+    const entries = vfsList("/home/user");
+    const names = entries.map((e) => e.path + " (" + e.size + "B)").join(", ");
+    let extra = "";
+    for (const e of entries) {
+      if (promptText.includes(e.path) || promptText.includes(e.path.split("/").pop())) {
+        extra += "\n[" + e.path + "]:\n" + String(vfsFiles.get(e.path) || "").slice(0, 1200) + "\n";
+      }
+    }
+    return "[Workspace /home/user files: " + names + "]" + extra;
+  }
+
+  function getAppStorage(scope) {
+    const s = appStorageMap[scope];
+    return (s && typeof s === "object") ? { ...s } : {};
+  }
+
+  function mutateAppStorage(scope, op, k, v) {
+    if (!appStorageMap[scope] || typeof appStorageMap[scope] !== "object") appStorageMap[scope] = {};
+    if (op === "set") appStorageMap[scope][String(k)] = String(v == null ? "" : v);
+    else if (op === "rm") delete appStorageMap[scope][String(k)];
+    else if (op === "clear") appStorageMap[scope] = {};
+    saveJsonStore(APP_LS_KEY, appStorageMap);
+  }
 
   // ---- Desktop State & Guest Serialization Queue
   let sealPub = null;
@@ -598,7 +665,7 @@
   let stageStartMs = 0;
   let guestChain = Promise.resolve();
   const windowsById = new Map();
-  const sessionKv = new Map();
+  const sessionKv = new Map(Object.entries(loadJsonStore("unimlOS.sessionKv.v1", () => ({}))));
 
   function enqueueGuestTurn(taskFn) {
     const run = guestChain.then(taskFn, taskFn);
@@ -877,22 +944,81 @@
     el("emptyState").style.display = (!welcomeDismissed && windowsById.size === 0) ? "flex" : "none";
   }
 
-  function renderMinimizedDock() {
+  function renderWindowTaskbar() {
     const box = el("dockMin");
     const items = [];
     for (const w of windowsById.values()) {
-      if (!w.minimized) continue;
-      const b = make("button", w.title, "dock-min-btn");
+      const b = make("button", w.title, "dock-win-btn" + (w.minimized ? " min" : w.el.classList.contains("focused") ? " active" : ""));
       b.type = "button";
+      b.title = w.title;
       b.onclick = () => {
-        w.minimized = false;
-        w.el.classList.remove("minimized");
-        focusWindow(w.id);
-        renderMinimizedDock();
+        if (w.minimized) {
+          w.minimized = false;
+          w.el.classList.remove("minimized");
+          focusWindow(w.id);
+        } else if (w.el.classList.contains("focused")) {
+          w.minimized = true;
+          w.el.classList.add("minimized");
+          renderWindowTaskbar();
+        } else {
+          focusWindow(w.id);
+        }
       };
       items.push(b);
     }
     box.replaceChildren(...items);
+  }
+  const renderMinimizedDock = renderWindowTaskbar;
+
+  function renderPinnedIcons() {
+    const box = el("pinnedIcons");
+    if (!box) return;
+    const saved = vfsList("/home/user/apps").filter((f) => f.path.endsWith(".html"));
+    box.replaceChildren(...saved.map((f) => {
+      const baseName = f.path.split("/").pop().replace(/\.html$/i, "");
+      const label = baseName.replace(/[-_]+/g, " ").slice(0, 14);
+      const b = make("button", null, "desk-icon pinned");
+      b.type = "button";
+      b.title = "Open saved app: " + f.path;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.innerHTML = "<polygon points='12 2 15 8.5 22 9.3 17 14 18.5 21 12 17.5 5.5 21 7 14 2 9.3 9 8.5 12 2'/>";
+      b.append(svg, make("span", label));
+      b.onclick = () => {
+        const file = vfsRead(f.path);
+        openGenerativeAppWindow({
+          title: label,
+          prompt: "Refine or extend this saved HTML5 app cleanly.",
+          initialHtml: file.content,
+          maxNew: 2560,
+          reset: true,
+        });
+      };
+      return b;
+    }));
+  }
+
+  function cascadeWindows() {
+    const desk = el("desktop");
+    const rect = desk.getBoundingClientRect();
+    const minLeft = (rect.width || 900) > 720 ? 112 : 12;
+    let idx = 0;
+    for (const w of windowsById.values()) {
+      if (w.minimized) {
+        w.minimized = false;
+        w.el.classList.remove("minimized");
+      }
+      if (w.maximized) {
+        w.maximized = false;
+        w.el.classList.remove("maximized");
+      }
+      const off = (idx % 6) * 26;
+      w.el.style.left = `${Math.min(minLeft + off, Math.max(minLeft, (rect.width || 960) - w.el.offsetWidth - 12))}px`;
+      w.el.style.top = `${Math.min(14 + off, Math.max(8, (rect.height || 620) - w.el.offsetHeight - 12))}px`;
+      w.el.style.zIndex = String(++topZ);
+      idx++;
+    }
+    renderWindowTaskbar();
   }
 
   function focusWindow(id) {
@@ -901,6 +1027,7 @@
     if (!win) return;
     win.el.style.zIndex = String(++topZ);
     win.el.classList.add("focused");
+    renderWindowTaskbar();
   }
 
   function focusIframeLater(iframe) {
@@ -966,6 +1093,13 @@
       maximized: false,
       iframe: null,
       bridgeToken: null,
+      storageScope: "app",
+      trustedFs: false,
+      fsAllowed: false,
+      openAllowed: false,
+      permQueue: [],
+      permActive: false,
+      onRuntimeError: null,
       onTelemetry: null,
     };
     windowsById.set(id, winObj);
@@ -1056,21 +1190,76 @@
     winObj.badgeBtn.hidden = false;
   }
 
+  function requestWindowCapability(winObj, capKind, description) {
+    if (winObj.trustedFs) return Promise.resolve(true);
+    if (capKind === "fs" && winObj.fsAllowed) return Promise.resolve(true);
+    if (capKind === "openApp" && winObj.openAllowed) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      winObj.permQueue.push({ capKind, description, resolve });
+      drainPermQueue(winObj);
+    });
+  }
+
+  function drainPermQueue(winObj) {
+    if (winObj.permActive || !winObj.permQueue.length) return;
+    const item = winObj.permQueue.shift();
+    winObj.permActive = true;
+    const bar = make("div", null, "perm-bar");
+    const txt = make("span", `Permission request (${winObj.title}): ${item.description}`);
+    const acts = make("div", null, "perm-acts");
+    const allowOnce = make("button", "Allow Once", "secondary"); allowOnce.type = "button";
+    const allowWin = make("button", "Allow Window"); allowWin.type = "button";
+    const deny = make("button", "Deny", "secondary"); deny.type = "button";
+    allowOnce.style.padding = allowWin.style.padding = deny.style.padding = "3px 8px";
+    allowOnce.style.fontSize = allowWin.style.fontSize = deny.style.fontSize = "0.73rem";
+    const finish = (ok, remember) => {
+      if (ok && remember) {
+        if (item.capKind === "fs") winObj.fsAllowed = true;
+        if (item.capKind === "openApp") winObj.openAllowed = true;
+      }
+      bar.remove();
+      winObj.permActive = false;
+      item.resolve(ok);
+      drainPermQueue(winObj);
+    };
+    allowOnce.onclick = () => finish(true, false);
+    allowWin.onclick = () => finish(true, true);
+    deny.onclick = () => finish(false, false);
+    acts.append(allowOnce, allowWin, deny);
+    bar.append(txt, acts);
+    winObj.body.insertBefore(bar, winObj.body.firstChild);
+  }
+
+  function mountSandboxedHtml(winObj, rawHtml, storageScope) {
+    winObj.storageScope = storageScope || winObj.storageScope || "app";
+    winObj.iframe.srcdoc = buildSandboxedAppDoc(rawHtml, winObj.bridgeToken, {
+      storageScope: winObj.storageScope,
+      initialStorage: getAppStorage(winObj.storageScope),
+    });
+  }
+
+  function slugifyTitle(title) {
+    return String(title || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "app";
+  }
+
   // ---- Immediate-Open Generative App Window (live build steps -> verified iframe)
-  function openGenerativeAppWindow({ title, prompt, maxNew = 2560, reset = true }) {
+  function openGenerativeAppWindow({ title, prompt, maxNew = 2560, reset = true, initialHtml = null }) {
     const winObj = createWindow({
       title,
       width: 760,
       height: 560,
-      badgeText: "building…",
+      badgeText: initialHtml ? "saved app" : "building…",
     });
-    winObj.badgeBtn.className = "pill warn click";
+    winObj.badgeBtn.className = initialHtml ? "pill ok click" : "pill warn click";
 
     const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
     winObj.bridgeToken = bridgeToken;
+    const scopeKey = "gen-" + slugifyTitle(title);
+    winObj.storageScope = scopeKey;
 
-    let currentRaw = "";
+    let currentRaw = initialHtml || "";
     let showingSource = false;
+    let lastErrorInfo = null;
 
     const srcToggle = make("button", "Source", "win-ctl");
     srcToggle.type = "button";
@@ -1078,6 +1267,15 @@
     srcToggle.style.padding = "0 7px";
     srcToggle.title = "Toggle HTML source";
     srcToggle.hidden = true;
+
+    const saveBtn = make("button", "Save", "win-ctl");
+    saveBtn.type = "button";
+    saveBtn.style.width = "auto";
+    saveBtn.style.padding = "0 7px";
+    saveBtn.title = "Save to /home/user/apps and pin to Desktop";
+    saveBtn.hidden = true;
+
+    winObj.actions.insertBefore(saveBtn, winObj.actions.firstChild);
     winObj.actions.insertBefore(srcToggle, winObj.actions.firstChild);
 
     // Live build progress card shown immediately while H100 CC synthesizes & quotes
@@ -1110,6 +1308,15 @@
     truncRetryBtn.style.fontSize = "0.75rem";
     truncBar.append(truncMsg, truncRetryBtn);
 
+    const errBar = make("div", null, "err-bar");
+    errBar.hidden = true;
+    const errMsg = make("span", "Runtime error detected.");
+    const errFixBtn = make("button", "Auto-Fix with AI");
+    errFixBtn.type = "button";
+    errFixBtn.style.padding = "3px 9px";
+    errFixBtn.style.fontSize = "0.75rem";
+    errBar.append(errMsg, errFixBtn);
+
     const iframe = document.createElement("iframe");
     iframe.className = "win-frame";
     iframe.setAttribute("sandbox", "allow-scripts");
@@ -1129,7 +1336,13 @@
     refineBtn.type = "submit";
     refineBar.append(refineInput, refineBtn);
 
-    winObj.body.append(truncBar, buildCard, iframe, srcPre, refineBar);
+    winObj.body.append(truncBar, errBar, buildCard, iframe, srcPre, refineBar);
+
+    winObj.onRuntimeError = (info) => {
+      lastErrorInfo = info;
+      errMsg.textContent = `Runtime error${info.line ? " (line " + info.line + ")" : ""}: ${info.message}`;
+      errBar.hidden = false;
+    };
 
     srcToggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1139,13 +1352,40 @@
       srcToggle.textContent = showingSource ? "App" : "Source";
     });
 
+    saveBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!currentRaw) return;
+      const savePath = "/home/user/apps/" + slugifyTitle(title) + ".html";
+      vfsWrite(savePath, currentRaw);
+      const orig = saveBtn.textContent;
+      saveBtn.textContent = "Saved!";
+      setTimeout(() => { saveBtn.textContent = orig; }, 1400);
+    });
+
+    function showMountedHtml(html, truncated) {
+      currentRaw = html;
+      lastErrorInfo = null;
+      errBar.hidden = true;
+      srcPre.textContent = currentRaw;
+      mountSandboxedHtml(winObj, currentRaw, scopeKey);
+      buildCard.hidden = true;
+      iframe.hidden = false;
+      srcToggle.hidden = false;
+      saveBtn.hidden = false;
+      refineBar.hidden = false;
+      truncBar.hidden = !truncated;
+      focusIframeLater(iframe);
+    }
+
     async function runBuild(tokensLimit, forceReset) {
       buildCard.hidden = false;
       buildRetry.hidden = true;
       truncBar.hidden = true;
+      errBar.hidden = true;
       iframe.hidden = true;
       srcPre.hidden = true;
       srcToggle.hidden = true;
+      saveBtn.hidden = true;
       refineBar.hidden = true;
 
       const t0 = performance.now();
@@ -1169,19 +1409,11 @@
           onPhase: setPhase,
         });
         clearInterval(timer);
-        if (!windowsById.has(winObj.id)) return; // closed while building
+        if (!windowsById.has(winObj.id)) return;
 
         const analyzed = analyzeHtmlApp(res.text);
-        currentRaw = analyzed.html;
-        srcPre.textContent = currentRaw;
-        iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
-        buildCard.hidden = true;
-        iframe.hidden = false;
-        srcToggle.hidden = false;
-        refineBar.hidden = false;
-        truncBar.hidden = !analyzed.truncated;
+        showMountedHtml(analyzed.html, analyzed.truncated);
         setWindowProof(winObj, res, snap);
-        focusIframeLater(iframe);
       } catch (err) {
         clearInterval(timer);
         if (!windowsById.has(winObj.id)) return;
@@ -1193,6 +1425,31 @@
       }
     }
 
+    async function runRefinePrompt(refineText, useReset = false) {
+      refineBtn.disabled = true;
+      refineInput.disabled = true;
+      errFixBtn.disabled = true;
+      try {
+        const tokensLimit = Number(el("spotMaxNew").value) || 2560;
+        const { res: r2, snap: s2 } = await runSealedTurn({
+          cmd: refineText,
+          osMode: 1,
+          reset: useReset,
+          maxNew: tokensLimit,
+        });
+        const analyzed = analyzeHtmlApp(r2.text);
+        showMountedHtml(analyzed.html, analyzed.truncated);
+        setWindowProof(winObj, r2, s2);
+        refineInput.value = "";
+      } catch (err) {
+        refineInput.placeholder = String(err && err.message ? err.message : err);
+      } finally {
+        refineBtn.disabled = false;
+        refineInput.disabled = false;
+        errFixBtn.disabled = false;
+      }
+    }
+
     buildRetry.onclick = () => {
       buildHeading.textContent = `Building “${title}” inside H100 Confidential Mode`;
       runBuild(maxNew, reset);
@@ -1201,77 +1458,97 @@
       buildHeading.textContent = `Rebuilding “${title}” (3584 tok)…`;
       runBuild(3584, true);
     };
+    errFixBtn.onclick = () => {
+      const msg = lastErrorInfo
+        ? `${lastErrorInfo.message}${lastErrorInfo.line ? " at line " + lastErrorInfo.line : ""}`
+        : "runtime script error";
+      const cmd = initialHtml
+        ? `Fix this JavaScript runtime error (${msg}) in the following HTML5 app and output the complete fixed document:\n\n${currentRaw.slice(0, 3200)}`
+        : `Fix this JavaScript runtime error (${msg}) and output the complete working HTML5 document with non-overlapping HUD layout and clean state transitions.`;
+      runRefinePrompt(cmd, Boolean(initialHtml));
+    };
 
-    refineBar.addEventListener("submit", async (ev) => {
+    refineBar.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const refinePrompt = refineInput.value.trim();
       if (!refinePrompt) return;
-      refineBtn.disabled = true;
-      refineInput.disabled = true;
-      try {
-        const tokensLimit = Number(el("spotMaxNew").value) || 2560;
-        const { res: r2, snap: s2 } = await runSealedTurn({
-          cmd: refinePrompt,
-          osMode: 1,
-          reset: false,
-          maxNew: tokensLimit,
-        });
-        const analyzed = analyzeHtmlApp(r2.text);
-        currentRaw = analyzed.html;
-        iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
-        srcPre.textContent = currentRaw;
-        truncBar.hidden = !analyzed.truncated;
-        setWindowProof(winObj, r2, s2);
-        refineInput.value = "";
-        focusIframeLater(iframe);
-      } catch (err) {
-        refineInput.placeholder = String(err && err.message ? err.message : err);
-      } finally {
-        refineBtn.disabled = false;
-        refineInput.disabled = false;
-      }
+      runRefinePrompt(initialHtml ? `${refinePrompt}\n\nBase HTML:\n${currentRaw.slice(0, 2800)}` : refinePrompt, Boolean(initialHtml));
     });
 
-    runBuild(maxNew, reset);
+    if (initialHtml) {
+      const analyzed = analyzeHtmlApp(initialHtml);
+      showMountedHtml(analyzed.html, analyzed.truncated);
+    } else {
+      runBuild(maxNew, reset);
+    }
     return winObj;
   }
 
-  function openSandboxedFragmentWindow({ title, rawHtml, res, snap }) {
+  function openSandboxedFragmentWindow({ title, rawHtml, res, snap, storageScope = "fragment", trustedFs = false, aiRebuildPrompt = null }) {
     const winObj = createWindow({
       title,
-      width: 640,
-      height: 480,
-      badgeText: res ? formatWindowBadge(res) : "sandboxed",
+      width: 720,
+      height: 540,
+      badgeText: res ? formatWindowBadge(res) : (trustedFs ? "OS app · FS" : "flagship app"),
       proofSnap: snap || null,
     });
     if (res) setWindowProof(winObj, res, snap);
+    winObj.trustedFs = Boolean(trustedFs);
     const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
     winObj.bridgeToken = bridgeToken;
+
+    if (aiRebuildPrompt) {
+      const rebuildBtn = make("button", "Build AI", "win-ctl");
+      rebuildBtn.type = "button";
+      rebuildBtn.style.width = "auto";
+      rebuildBtn.style.padding = "0 7px";
+      rebuildBtn.title = "Synthesize a fresh custom version with Qwen3-4B (osMode=1)";
+      rebuildBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        openGenerativeAppWindow({
+          title: title + " (AI Build)",
+          prompt: aiRebuildPrompt,
+          maxNew: Number(el("spotMaxNew").value) || 2560,
+          reset: true,
+        });
+      };
+      winObj.actions.insertBefore(rebuildBtn, winObj.actions.firstChild);
+    }
+
+    const errBar = make("div", null, "err-bar");
+    errBar.hidden = true;
+    const errMsg = make("span", "");
+    errBar.append(errMsg);
+
     const iframe = document.createElement("iframe");
     iframe.className = "win-frame";
     iframe.setAttribute("sandbox", "allow-scripts");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.srcdoc = buildSandboxedAppDoc(rawHtml, bridgeToken);
     winObj.iframe = iframe;
-    winObj.body.append(iframe);
+    winObj.body.append(errBar, iframe);
+    winObj.onRuntimeError = (info) => {
+      errMsg.textContent = `Runtime error: ${info.message}`;
+      errBar.hidden = false;
+    };
+    mountSandboxedHtml(winObj, rawHtml, storageScope);
     focusIframeLater(iframe);
     return winObj;
   }
 
-  function openBuiltInNotesWindow() {
-    const winObj = createWindow({ title: "AI Notes & Writer", width: 640, height: 470 });
-    const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
-    winObj.bridgeToken = bridgeToken;
-    const iframe = document.createElement("iframe");
-    iframe.className = "win-frame";
-    iframe.setAttribute("sandbox", "allow-scripts");
-    iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.srcdoc = buildSandboxedAppDoc(BUILTIN_NOTES_HTML, bridgeToken);
-    winObj.iframe = iframe;
-    winObj.body.append(iframe);
-    focusIframeLater(iframe);
+  function openFlagshipAppWindow(entry) {
+    const winObj = openSandboxedFragmentWindow({
+      title: entry.title,
+      rawHtml: entry.html,
+      storageScope: entry.storageScope || entry.id,
+      trustedFs: Boolean(entry.trustedFs),
+      aiRebuildPrompt: entry.aiRebuildPrompt || null,
+    });
+    if (entry.width) winObj.el.style.width = `${Math.min(entry.width, (el("desktop").getBoundingClientRect().width || 960) - 130)}px`;
+    if (entry.height) winObj.el.style.height = `${Math.min(entry.height, (el("desktop").getBoundingClientRect().height || 660) - 24)}px`;
     return winObj;
   }
+
+  const openBuiltInNotesWindow = () => openFlagshipAppWindow(CATALOG.notes);
 
   function openAssistantWindow(initialPrompt = null, initialMaxNew = 512, initialReset = true) {
     const winObj = createWindow({ title: "Neural Assistant", width: 540, height: 460 });
@@ -1285,12 +1562,19 @@
     const bar = make("form", null, "win-refine");
     const inp = document.createElement("input");
     inp.type = "text";
-    inp.placeholder = "Ask the Neural Assistant…";
-    const newBtn = make("button", "New session", "secondary");
+    inp.placeholder = "Ask Neural Assistant (mention ~/file to attach context)…";
+    const ctxLbl = document.createElement("label");
+    ctxLbl.className = "check-row";
+    ctxLbl.style.fontSize = "0.75rem";
+    const ctxChk = document.createElement("input");
+    ctxChk.type = "checkbox";
+    ctxChk.checked = true;
+    ctxLbl.append(ctxChk, make("span", "~/files"));
+    const newBtn = make("button", "New", "secondary");
     newBtn.type = "button";
     const sendBtn = make("button", "Send");
     sendBtn.type = "submit";
-    bar.append(inp, newBtn, sendBtn);
+    bar.append(inp, ctxLbl, newBtn, sendBtn);
     winObj.body.append(log, bar);
 
     newBtn.addEventListener("click", () => {
@@ -1308,8 +1592,9 @@
       log.scrollTop = log.scrollHeight;
       sendBtn.disabled = true;
       inp.disabled = true;
+      const payload = ctxChk.checked ? `${vfsWorkspaceHint(textPrompt)}\n\n${textPrompt}` : textPrompt;
       try {
-        const { res, snap } = await runSealedTurn({ cmd: textPrompt, osMode: 2, reset: resetNext, maxNew });
+        const { res, snap } = await runSealedTurn({ cmd: payload, osMode: 2, reset: resetNext, maxNew });
         resetNext = false;
         setWindowProof(winObj, res, snap);
         const a = make("div", null, "chat-msg");
@@ -1374,13 +1659,19 @@
       b.onclick = () => runCmd(c, 512);
       chips.append(b);
     }
+    const syncChip = make("button", "Sync ~/vfs", "chip");
+    syncChip.type = "button";
+    syncChip.onclick = () => {
+      const summary = vfsList("/home/user").map((f) => `mkdir -p ${JSON.stringify(f.path.split("/").slice(0, -1).join("/") || "/home/user")}; cat <<'EOF' > ${JSON.stringify(f.path)}\n${vfsRead(f.path).content}\nEOF`).join("\n");
+      runCmd(summary, 256);
+    };
     const resetChip = make("button", "New session", "chip");
     resetChip.type = "button";
     resetChip.onclick = () => {
       resetNext = true;
       addEntry("sys", null, "[next command starts a fresh OS session]", null);
     };
-    chips.append(resetChip);
+    chips.append(syncChip, resetChip);
 
     const inputRow = make("div", null, "term-input");
     inputRow.append(make("span", "user@uniml:~$", "cmd"));
@@ -1560,6 +1851,16 @@
       }
     };
 
+    if (d.type === "unimlOS:runtimeError") {
+      if (owner.onRuntimeError) owner.onRuntimeError(d);
+      return;
+    }
+
+    if (d.type === "unimlOS:storage") {
+      mutateAppStorage(owner.storageScope || "app", d.op, d.key, d.val);
+      return;
+    }
+
     if (d.type === "unimlOS:kv") {
       const key = String(d.key ?? "");
       if (!key) return reply({ ok: false, error: "empty key" });
@@ -1568,15 +1869,33 @@
       }
       if (d.op === "set") {
         sessionKv.set(key, d.val === undefined ? null : d.val);
+        saveJsonStore("unimlOS.sessionKv.v1", Object.fromEntries(sessionKv.entries()));
         return reply({ ok: true, value: true });
       }
       return reply({ ok: false, error: "unknown kv op" });
+    }
+
+    if (d.type === "unimlOS:fs") {
+      try {
+        const cleanPath = normalizeVfsPath(d.path || "/home/user");
+        const allowed = await requestWindowCapability(owner, "fs", `${d.op} ${cleanPath}`);
+        if (!allowed) return reply({ ok: false, error: "filesystem permission denied" });
+        if (d.op === "list") return reply({ ok: true, value: vfsList(cleanPath) });
+        if (d.op === "read") return reply({ ok: true, value: vfsRead(cleanPath) });
+        if (d.op === "write") return reply({ ok: true, value: vfsWrite(cleanPath, d.content) });
+        if (d.op === "rm") return reply({ ok: true, value: vfsRm(cleanPath) });
+        return reply({ ok: false, error: "unknown fs op" });
+      } catch (err) {
+        return reply({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
     }
 
     if (d.type === "unimlOS:openApp") {
       const prompt = String(d.prompt || "").trim();
       if (!prompt) return reply({ ok: false, error: "openApp requires a non-empty prompt" });
       const title = d.title ? String(d.title).slice(0, 48) : null;
+      const allowed = await requestWindowCapability(owner, "openApp", `open app window “${title || "AI App"}”`);
+      if (!allowed) return reply({ ok: false, error: "openApp permission denied" });
       launchPrompt({ prompt, osMode: 1, maxNew: Number(el("spotMaxNew").value) || 2560, reset: true, customTitle: title });
       return reply({ ok: true, value: true });
     }
@@ -1660,11 +1979,15 @@
     refreshEmptyState();
   });
 
+  el("cascadeBtn").addEventListener("click", cascadeWindows);
   el("dockStudio").addEventListener("click", openStudioWindow);
   el("iconStudio").addEventListener("click", openStudioWindow);
   el("dockNotes").addEventListener("click", openBuiltInNotesWindow);
   el("iconNotes").addEventListener("click", openBuiltInNotesWindow);
   el("emptyNotes").addEventListener("click", openBuiltInNotesWindow);
+  el("dockFiles").addEventListener("click", () => openFlagshipAppWindow(CATALOG.files));
+  el("iconFiles").addEventListener("click", () => openFlagshipAppWindow(CATALOG.files));
+  el("emptyFiles").addEventListener("click", () => openFlagshipAppWindow(CATALOG.files));
   el("dockAssistant").addEventListener("click", () => openAssistantWindow());
   el("iconAssistant").addEventListener("click", () => openAssistantWindow());
   el("dockTerminal").addEventListener("click", () => openTerminalWindow());
@@ -1672,11 +1995,13 @@
   el("emptyTerm").addEventListener("click", () => openTerminalWindow());
   el("dockTelemetry").addEventListener("click", openTelemetryWindow);
   el("iconTelemetry").addEventListener("click", openTelemetryWindow);
-  el("iconSnake").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[0]));
+  el("iconSnake").addEventListener("click", () => openFlagshipAppWindow(CATALOG.snake));
   el("emptySnake").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[0]));
-  el("iconSynth").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[1]));
+  el("iconSynth").addEventListener("click", () => openFlagshipAppWindow(CATALOG.synth));
 
+  renderPinnedIcons();
   renderSuggestions();
+  renderWindowTaskbar();
   updateKv(0, 8192);
   connectAndAttest();
 })();

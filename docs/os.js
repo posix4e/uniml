@@ -567,15 +567,41 @@
   const SANDBOX_CSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:;";
 
-  function buildSandboxedAppDoc(rawHtml, bridgeToken) {
+  const VFS_MAX_FILE_BYTES = 262144;
+
+  function normalizeVfsPath(rawPath, defaultDir = "/home/user") {
+    let s = String(rawPath == null ? "" : rawPath).trim();
+    if (s.includes("\0")) throw new Error("invalid NUL byte in path");
+    if (!s || s === "~") return defaultDir;
+    if (s.startsWith("~/")) s = "/home/user/" + s.slice(2);
+    else if (!s.startsWith("/")) s = defaultDir.replace(/\/+$/, "") + "/" + s;
+    const rawParts = s.split("/");
+    const parts = [];
+    for (const part of rawParts) {
+      if (!part || part === ".") continue;
+      if (part === "..") throw new Error("path traversal ('..') is not allowed");
+      parts.push(part);
+    }
+    const norm = "/" + parts.join("/");
+    if (norm !== "/home/user" && !norm.startsWith("/home/user/")) {
+      throw new Error("path must reside within /home/user");
+    }
+    return norm;
+  }
+
+  function buildSandboxedAppDoc(rawHtml, bridgeToken, opts = {}) {
     let doc = analyzeHtmlApp(rawHtml).html;
     // Strip any model-supplied CSP meta tags so nothing can relax our strict CSP.
     doc = doc.replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>/gi, "");
 
+    const initialStorage = (opts && opts.initialStorage && typeof opts.initialStorage === "object") ? opts.initialStorage : {};
+    const storageScope = String((opts && opts.storageScope) || "app");
     const cspTag = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`;
     const baseStyle = `<style>html,body{color-scheme:dark light;}body{background:#121514;color:#e9ebe7;}</style>`;
     const bridgeScript = `<script>(function(){` +
       `var T=${JSON.stringify(String(bridgeToken || ""))};` +
+      `var SCOPE=${JSON.stringify(storageScope)};` +
+      `var INIT_LS=${JSON.stringify(initialStorage)};` +
       `var pending=Object.create(null);var seq=0;` +
       `function callParent(msg,timeoutMs){` +
         `return new Promise(function(resolve,reject){` +
@@ -586,6 +612,30 @@
           `window.parent.postMessage(msg,"*");` +
         `});` +
       `}` +
+      `function makeMemStorage(kind,seed){` +
+        `var store=Object.create(null);` +
+        `if(seed&&typeof seed==="object"){Object.keys(seed).forEach(function(k){store[k]=String(seed[k]);});}` +
+        `function sync(op,k,v){if(kind!=="local")return;try{window.parent.postMessage({type:"unimlOS:storage",token:T,scope:SCOPE,op:op,key:k,val:v},"*");}catch(_e){}}` +
+        `return {` +
+          `getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(store,k)?store[k]:null;},` +
+          `setItem:function(k,v){k=String(k);var s=String(v);store[k]=s;sync("set",k,s);},` +
+          `removeItem:function(k){k=String(k);delete store[k];sync("rm",k,null);},` +
+          `clear:function(){store=Object.create(null);sync("clear","",null);},` +
+          `key:function(i){var ks=Object.keys(store);return i>=0&&i<ks.length?ks[i]:null;},` +
+          `get length(){return Object.keys(store).length;}` +
+        `};` +
+      `}` +
+      `try{Object.defineProperty(window,"localStorage",{configurable:true,enumerable:true,value:makeMemStorage("local",INIT_LS)});}catch(_e){}` +
+      `try{Object.defineProperty(window,"sessionStorage",{configurable:true,enumerable:true,value:makeMemStorage("session",null)});}catch(_e){}` +
+      `function reportRuntimeError(msg,line,col,stack){` +
+        `try{window.parent.postMessage({type:"unimlOS:runtimeError",token:T,message:String(msg||"Unknown error"),line:Number(line)||0,col:Number(col)||0,stack:stack?String(stack).slice(0,400):""},"*");}catch(_e){}` +
+      `}` +
+      `window.addEventListener("error",function(ev){` +
+        `reportRuntimeError(ev.message||(ev.error&&ev.error.message)||"Script error",ev.lineno,ev.colno,ev.error&&ev.error.stack);` +
+      `});` +
+      `window.addEventListener("unhandledrejection",function(ev){` +
+        `var r=ev.reason;reportRuntimeError(r&&r.message?r.message:String(r||"Unhandled rejection"),0,0,r&&r.stack);` +
+      `});` +
       `window.addEventListener("message",function(ev){` +
         `if(ev.source!==window.parent)return;` +
         `var d=ev.data;if(!d||d.type!=="unimlOS:reply"||d.token!==T)return;` +
@@ -606,7 +656,13 @@
         `},` +
         `kvSet:function(key,val){` +
           `return callParent({type:"unimlOS:kv",op:"set",key:String(key==null?"":key),val:val===undefined?null:val},10000);` +
-        `}` +
+        `},` +
+        `fs:Object.freeze({` +
+          `list:function(dir){return callParent({type:"unimlOS:fs",op:"list",path:dir==null?"/home/user":String(dir)},10000);},` +
+          `read:function(path){return callParent({type:"unimlOS:fs",op:"read",path:String(path==null?"":path)},10000);},` +
+          `write:function(path,content){return callParent({type:"unimlOS:fs",op:"write",path:String(path==null?"":path),content:String(content==null?"":content)},10000);},` +
+          `rm:function(path){return callParent({type:"unimlOS:fs",op:"rm",path:String(path==null?"":path)},10000);}` +
+        `})` +
       `});` +
       `function showToast(kind,msg){` +
         `try{` +
@@ -724,6 +780,8 @@
     analyzeHtmlApp,
     extractHtmlApp,
     buildSandboxedAppDoc,
+    VFS_MAX_FILE_BYTES,
+    normalizeVfsPath,
     relayInfo,
     relayHealth,
     fetchKey,
