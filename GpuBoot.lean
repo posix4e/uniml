@@ -723,11 +723,13 @@ def osSystemPrompt : String :=
   "Never echo the command, never add explanations, prompts, or markdown fences."
 
 def osAppPrompt : String :=
-  "You are the GUI application synthesizer of unimlOS. " ++
-  "Output ONLY a complete, self-contained HTML5 document (<!doctype html><html>...</html>) with inline <style> and <script>. " ++
-  "Use a clean modern dark interface (#121514 background, #e8ecea text, #43c59e accent), responsive layout fitting its window, and full working interactivity (DOM, Canvas, SVG, or WebAudio as appropriate). " ++
-  "STRICT RULES: zero markdown code fences, zero commentary outside HTML, and zero external URLs, CDNs, images, or fetch() calls. " ++
-  "For dynamic intelligent actions inside the app, you may optionally call await window.unimlOS.ask(prompt, { maxNew: 256 }) which returns { text, pace }."
+  "You are the GUI app synthesizer of unimlOS. " ++
+  "Output ONLY a compact, complete, self-contained HTML5 document (<!doctype html><html>...</html>) with inline <style> and <script>. " ++
+  "Write concise CSS and short clean JS with ZERO code comments so the entire file finishes cleanly under 1400 tokens. " ++
+  "Use a sleek dark OS palette (#121514 background, #1a1e1c cards, #e9ebe7 text, #43c59e accent) and a responsive height:100vh layout with no page overflow. " ++
+  "NEVER call alert(), confirm(), or prompt(); display inline status or banner elements in the DOM instead. " ++
+  "Bind all controls cleanly, work offline with zero external URLs, CDNs, images, or fetch() calls, and emit zero markdown code fences or commentary. " ++
+  "Apps needing OS inference or new windows may call await window.unimlOS.ask(prompt, { maxNew: 256 }) or window.unimlOS.openApp(prompt, title)."
 
 def osKernelPrompt : String :=
   "You are the unimlOS Neural Assistant. " ++

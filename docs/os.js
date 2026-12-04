@@ -511,7 +511,7 @@
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  function extractHtmlApp(rawText) {
+  function analyzeHtmlApp(rawText) {
     let s = String(rawText ?? "").trim();
     // Strip markdown code fences (closed or truncated at maxNew)
     const fenced = /```(?:html?|HTML?)?[ \t]*\r?\n([\s\S]*?)```/i.exec(s);
@@ -529,51 +529,108 @@
       for (let m; (m = endMatch.exec(s));) lastEnd = m.index + m[0].length;
       if (lastEnd >= 0) {
         s = s.slice(0, lastEnd);
-      } else {
-        if (/<body\b/i.test(s) && !/<\/body\s*>/i.test(s)) s += "\n</body>";
-        s += "\n</html>";
       }
-      return s;
+      const scriptOpens = (s.match(/<script\b/gi) || []).length;
+      const scriptCloses = (s.match(/<\/script\s*>/gi) || []).length;
+      const hasHtmlClose = /<\/html\s*>/i.test(s);
+      const truncated = (scriptOpens > scriptCloses) || !hasHtmlClose;
+
+      let html = s;
+      if (scriptOpens > scriptCloses) html += "\n<" + "/script>";
+      if (/<body\b/i.test(html) && !/<\/body\s*>/i.test(html)) html += "\n</body>";
+      if (!hasHtmlClose) html += "\n</html>";
+      return { html, truncated };
     }
 
     const looksLikeHtml = /<(?:div|main|section|header|footer|canvas|svg|style|script|h1|h2|h3|p|table|form|button|input|ul|ol|body|head)\b/i.test(s);
-    const body = looksLikeHtml
-      ? s
-      : `<pre style="white-space:pre-wrap;font-family:ui-monospace,monospace;padding:16px;margin:0">${escapeHtmlText(s)}</pre>`;
-    return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n${body}\n</body>\n</html>`;
+    if (looksLikeHtml) {
+      const scriptOpens = (s.match(/<script\b/gi) || []).length;
+      const scriptCloses = (s.match(/<\/script\s*>/gi) || []).length;
+      const truncated = scriptOpens > scriptCloses;
+      const body = truncated ? (s + "\n<" + "/script>") : s;
+      return {
+        html: `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n${body}\n</body>\n</html>`,
+        truncated,
+      };
+    }
+
+    return {
+      html: `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n<pre style="white-space:pre-wrap;font-family:ui-monospace,monospace;padding:16px;margin:0">${escapeHtmlText(s)}</pre>\n</body>\n</html>`,
+      truncated: false,
+    };
+  }
+
+  function extractHtmlApp(rawText) {
+    return analyzeHtmlApp(rawText).html;
   }
 
   const SANDBOX_CSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:;";
 
   function buildSandboxedAppDoc(rawHtml, bridgeToken) {
-    let doc = extractHtmlApp(rawHtml);
+    let doc = analyzeHtmlApp(rawHtml).html;
     // Strip any model-supplied CSP meta tags so nothing can relax our strict CSP.
     doc = doc.replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>/gi, "");
 
     const cspTag = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`;
+    const baseStyle = `<style>html,body{color-scheme:dark light;}body{background:#121514;color:#e9ebe7;}</style>`;
     const bridgeScript = `<script>(function(){` +
       `var T=${JSON.stringify(String(bridgeToken || ""))};` +
       `var pending=Object.create(null);var seq=0;` +
+      `function callParent(msg,timeoutMs){` +
+        `return new Promise(function(resolve,reject){` +
+          `var id="u"+(++seq)+"-"+Math.random().toString(36).slice(2);` +
+          `var t=setTimeout(function(){delete pending[id];reject(new Error("unimlOS syscall timed out"));},Number(timeoutMs)||180000);` +
+          `pending[id]={resolve:resolve,reject:reject,t:t};` +
+          `msg.id=id;msg.token=T;` +
+          `window.parent.postMessage(msg,"*");` +
+        `});` +
+      `}` +
       `window.addEventListener("message",function(ev){` +
         `if(ev.source!==window.parent)return;` +
         `var d=ev.data;if(!d||d.type!=="unimlOS:reply"||d.token!==T)return;` +
         `var p=pending[d.id];if(!p)return;delete pending[d.id];clearTimeout(p.t);` +
-        `if(d.ok)p.resolve({text:d.text,pace:d.pace,pos:d.pos,most:d.most});` +
+        `if(d.ok)p.resolve("value" in d?d.value:{text:d.text,pace:d.pace,pos:d.pos,most:d.most});` +
         `else p.reject(new Error(d.error||"unimlOS syscall failed"));` +
       `});` +
-      `window.unimlOS=Object.freeze({ask:function(prompt,opts){` +
-        `opts=opts||{};` +
-        `return new Promise(function(resolve,reject){` +
-          `var id="u"+(++seq)+"-"+Math.random().toString(36).slice(2);` +
-          `var t=setTimeout(function(){delete pending[id];reject(new Error("unimlOS.ask timed out"));},Number(opts.timeoutMs)||180000);` +
-          `pending[id]={resolve:resolve,reject:reject,t:t};` +
-          `window.parent.postMessage({type:"unimlOS:ask",id:id,token:T,prompt:String(prompt==null?"":prompt),maxNew:opts.maxNew||512,osMode:opts.osMode!=null?opts.osMode:2,reset:Boolean(opts.reset)},"*");` +
-        `});` +
-      `}});` +
+      `window.unimlOS=Object.freeze({` +
+        `ask:function(prompt,opts){` +
+          `opts=opts||{};` +
+          `return callParent({type:"unimlOS:ask",prompt:String(prompt==null?"":prompt),maxNew:opts.maxNew||512,osMode:opts.osMode!=null?opts.osMode:2,reset:Boolean(opts.reset)},opts.timeoutMs);` +
+        `},` +
+        `openApp:function(prompt,title){` +
+          `return callParent({type:"unimlOS:openApp",prompt:String(prompt==null?"":prompt),title:title?String(title):""},180000);` +
+        `},` +
+        `kvGet:function(key){` +
+          `return callParent({type:"unimlOS:kv",op:"get",key:String(key==null?"":key)},10000);` +
+        `},` +
+        `kvSet:function(key,val){` +
+          `return callParent({type:"unimlOS:kv",op:"set",key:String(key==null?"":key),val:val===undefined?null:val},10000);` +
+        `}` +
+      `});` +
+      `function showToast(kind,msg){` +
+        `try{` +
+          `var root=document.body||document.documentElement;` +
+          `var box=document.getElementById("__uniml_toast_stack");` +
+          `if(!box){box=document.createElement("div");box.id="__uniml_toast_stack";` +
+            `box.style.cssText="position:fixed;right:12px;bottom:12px;z-index:2147483647;display:flex;flex-direction:column;gap:6px;max-width:320px;font:13px/1.4 system-ui,sans-serif;";` +
+            `root.appendChild(box);}` +
+          `var card=document.createElement("div");` +
+          `card.style.cssText="background:#1a1e1c;color:#e9ebe7;border:1px solid #43c59e;border-radius:10px;padding:9px 12px;box-shadow:0 8px 24px rgba(0,0,0,0.4);display:flex;gap:8px;align-items:flex-start;justify-content:space-between;";` +
+          `var txt=document.createElement("span");txt.textContent=(kind?kind+": ":"")+String(msg==null?"":msg);` +
+          `var x=document.createElement("button");x.type="button";x.textContent="×";` +
+          `x.style.cssText="background:transparent;border:0;color:#9aa39d;font:700 15px/1 sans-serif;cursor:pointer;padding:0 2px;";` +
+          `x.onclick=function(){card.remove();};` +
+          `card.appendChild(txt);card.appendChild(x);box.appendChild(card);` +
+          `setTimeout(function(){if(card.parentNode)card.remove();},4500);` +
+        `}catch(_e){}` +
+      `}` +
+      `window.alert=function(m){showToast("",m);};` +
+      `window.confirm=function(m){showToast("confirm",m);return true;};` +
+      `window.prompt=function(m,d){showToast("prompt",m);return d==null?"":String(d);};` +
     `})();` + `<` + `/script>`;
 
-    const injected = `${cspTag}\n${bridgeScript}`;
+    const injected = `${cspTag}\n${baseStyle}\n${bridgeScript}`;
     if (/<head\b[^>]*>/i.test(doc)) {
       return doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n${injected}`);
     }
@@ -664,6 +721,7 @@
     verifyAnswerResponse,
     buildOsRequest,
     buildAskRequest,
+    analyzeHtmlApp,
     extractHtmlApp,
     buildSandboxedAppDoc,
     relayInfo,

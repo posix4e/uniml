@@ -316,9 +316,15 @@ and survives until it is set back. Both directions worked.
         - Turn 5 (`osMode=1, reset=0, flags=2, max_new=768`, dark/light toggle + history): 23 in, 768 out, `pos=1744/8192`, 249 ms / 4,876 ms (157 tok/s), self-contained `<!doctype html>` refinement (2,341 chars).
         - Turn 6 (`osMode=2, reset=1, flags=5, max_new=256`, `Remember x = 42...`): 84 in, 56 out, `pos=140/8192` (clean KV reset), 623 ms / 322 ms (170 tok/s).
         - Turn 7 (`osMode=3, reset=1, flags=7, max_new=120`, custom `0x00` split `"Reply with ONLY the exact token 918273.\x00hello"`): 32 in, 6 out, `pos=38/8192`, 335 ms / 80 ms, `918273`.
+    - Tightened `osAppPrompt` polish pass (`cc-os-polish-try.sh 88` on `GpuBoot.lean`, `lake build gpu-boot`, `scripts/build-efi tdx gpu-boot`, `lake exe model-check`, `lake exe crypto-check`, `CC mode is off` verified afterwards; `osAppPrompt` enforces compact comment-free HTML5 `< 1,400` tokens, `#121514`/`#1a1e1c`/`#e9ebe7`/`#43c59e` palette, zero `alert()`/`confirm()`/`prompt()`, zero external URLs/fences, and mentions `window.unimlOS.ask` + `window.unimlOS.openApp`):
+      - Weights streamed via CE decrypt in 159,871 ms at 47 MiB/s (encrypted readback 70,487 ms, set up in 69 ms / 438 jobs).
+      - `'k'` (`scripts/check-answer --require-cc`) + 3 real Suggested Apps (`osMode=1, reset=1, flags=3, max_new=2560`, all verified via `os-shell.py verify_os_turn` with zero cleartext/`statement:` on wire, ending cleanly with `</script>` and `</html>`, zero `alert(`/confirm/prompt/fences):
+        - *Retro Snake*: 256 in, 1,440 out (`pos=1696/8192`), 1,366 ms (187 tok/s) / 8,625 ms (166 tok/s), 4,791 chars.
+        - *Compound Interest + Chart*: 260 in, 1,095 out (`pos=1355/8192`), 1,406 ms (184 tok/s) / 6,399 ms (170 tok/s), 3,755 chars.
+        - *Unit Converter*: 259 in, 1,053 out (`pos=1312/8192`), 1,460 ms (177 tok/s) / 6,116 ms (172 tok/s), 3,479 chars.
   - Not run: Qwen3-4B KV fill from position 1,745 to 8,192 (or chunked `> 1,333`-token prompts on
-    4B); live browser `unimlOS` GUI click-through against the restarted H100 daemon; official NVIDIA
-    RIM comparison for firmware `570.144`.
+    4B); live browser `unimlOS` GUI click-through against the restarted H100 daemon for the updated
+    `osAppPrompt` + UX changes; official NVIDIA RIM comparison for firmware `570.144`.
 
 - **Qwen3-4B runs end-to-end in ordinary and confidential mode at 209 / 202 tokens a second with 128/128 reference IDs.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL

@@ -73,34 +73,53 @@
 
   /* Universal Spotlight Bar */
   .spotlight {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     padding: 8px 14px; background: var(--card); border-bottom: 1px solid var(--line); z-index: 35;
   }
   .spotlight input[type="text"] { flex: 1 1 280px; min-width: 180px; font-family: var(--sans); font-size: 0.9rem; padding: 7px 12px; }
-  .kv-toggle {
-    display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--soft);
-    padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--code); cursor: pointer;
-  }
-  .kv-toggle input { margin: 0; accent-color: var(--accent); }
   .stage-pill { font: 500 0.74rem var(--mono); color: var(--soft); margin-left: auto; }
   .stage-pill.active { color: var(--accent); font-weight: 600; }
 
-  /* Desktop Canvas */
+  .opts-wrap { position: relative; }
+  .opts-popover {
+    position: absolute; top: calc(100% + 6px); right: 0; width: 250px; z-index: 60;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; box-shadow: var(--win-shadow); display: none; flex-direction: column; gap: 10px;
+  }
+  .opts-popover.open { display: flex; }
+  .opts-popover label { font-size: 0.78rem; color: var(--soft); font-weight: 600; display: flex; flex-direction: column; gap: 4px; }
+  .opts-popover .check-row { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; color: var(--ink); }
+  .opts-popover .check-row input { margin: 0; accent-color: var(--accent); }
+
+  /* Desktop Canvas + Left Desktop Icons */
   .desktop {
     position: relative; flex: 1 1 auto; overflow: hidden;
     background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
     background-size: 20px 20px;
   }
+  .desk-icons {
+    position: absolute; top: 14px; left: 14px; display: flex; flex-direction: column; gap: 8px; z-index: 2;
+  }
+  .desk-icon {
+    width: 84px; padding: 8px 6px; border-radius: 10px; background: transparent; border: 1px solid transparent;
+    color: var(--ink); display: flex; flex-direction: column; align-items: center; gap: 5px;
+    cursor: pointer; text-align: center;
+  }
+  .desk-icon:hover { background: var(--card); border-color: var(--line); box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
+  .desk-icon svg { width: 24px; height: 24px; stroke: var(--accent); fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .desk-icon span { font: 500 0.72rem/1.2 var(--sans); color: var(--ink); }
+
   .empty-state {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    padding: 20px; pointer-events: none;
+    padding: 20px 20px 20px 112px; pointer-events: none; z-index: 3;
   }
   .empty-card {
-    max-width: 560px; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-    padding: 20px 22px; box-shadow: var(--win-shadow); pointer-events: auto;
+    position: relative; max-width: 520px; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 18px 20px; box-shadow: var(--win-shadow); pointer-events: auto;
   }
-  .empty-card h1 { font-size: 1.35rem; margin: 0 0 8px; letter-spacing: -0.02em; }
-  .empty-card p { margin: 0 0 12px; color: var(--soft); }
+  .empty-card h1 { font-size: 1.25rem; margin: 0 24px 6px 0; letter-spacing: -0.02em; }
+  .empty-card p { margin: 0 0 12px; color: var(--soft); font-size: 0.9rem; }
+  .empty-dismiss { position: absolute; top: 10px; right: 10px; }
 
   /* Floating OS Windows */
   .win {
@@ -126,7 +145,7 @@
   }
   .win-ctl:hover { background: var(--code); color: var(--ink); border-color: var(--line); }
   .win-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; position: relative; background: var(--card); }
-  .win-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #ffffff; }
+  .win-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #121514; }
   .win-source { flex: 1 1 auto; margin: 0; padding: 12px; overflow: auto; background: var(--code); font: 0.78rem/1.45 var(--mono); }
   .win-refine {
     display: flex; gap: 6px; padding: 7px 10px; border-top: 1px solid var(--line); background: var(--paper);
@@ -135,6 +154,29 @@
   .win-resize {
     position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; z-index: 5;
     background: linear-gradient(135deg, transparent 50%, var(--line) 50%, var(--line) 65%, transparent 65%, transparent 78%, var(--soft) 78%);
+  }
+
+  /* Live Build State Card + Truncation Warning Banner */
+  .build-card {
+    flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 24px; gap: 14px; text-align: center; background: var(--paper);
+  }
+  .build-steps {
+    width: 100%; max-width: 390px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--card); overflow: hidden; text-align: left;
+  }
+  .build-step {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line);
+    font: 500 0.8rem var(--mono); color: var(--soft);
+  }
+  .build-step:first-child { border-top: 0; }
+  .build-step.active { color: var(--ink); font-weight: 600; background: var(--good-bg); }
+  .build-step.done { color: var(--accent); }
+  .build-step.fail { color: var(--bad); background: var(--bad-bg); }
+  .trunc-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 6px 12px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--line);
+    font-size: 0.79rem; font-weight: 600;
   }
 
   /* Built-in window interiors */
@@ -239,13 +281,18 @@
     margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--code);
     font: 0.74rem/1.45 var(--mono); overflow-x: auto; white-space: pre-wrap;
   }
+
+  @media (max-width: 640px) {
+    .desk-icons { display: none; }
+    .empty-state { padding: 16px; }
+  }
 </style>
 </head>
 <body>
   <header class="os-bar">
     <div class="os-left">
       <a class="brand" href="os.html"><span class="dot" id="statusDot"></span>unimlOS</a>
-      <button id="connect">Connect &amp; Attest ('k')</button>
+      <button id="connect">Verify Trust</button>
       <span class="pill" id="modelBadge">no model</span>
       <span class="pill kv-meter" id="kvPill">
         <span id="kvText">KV 0 / 8192</span>
@@ -253,44 +300,85 @@
       </span>
     </div>
     <div class="os-right">
-      <button type="button" class="pill click" id="trustPill" title="Open Attestation & Wire Inspector">unattested · inspect</button>
+      <button type="button" class="pill click" id="trustPill" title="Open Attestation & Wire Inspector">verifying… · inspect</button>
       <a href="index.html" class="pill" style="text-decoration:none">Overview</a>
     </div>
   </header>
 
   <section class="spotlight">
     <input type="text" id="spotInput" placeholder="What should unimlOS build or run?" spellcheck="false">
-    <select id="spotMode" title="Execution mode">
-      <option value="1" selected>App Window (osMode=1)</option>
-      <option value="2">Neural Assistant (osMode=2)</option>
-      <option value="0">Linux Terminal (osMode=0)</option>
+    <select id="spotMode" title="Mode">
+      <option value="1" selected>Build App</option>
+      <option value="2">Ask Assistant</option>
+      <option value="0">Terminal</option>
     </select>
-    <select id="spotMaxNew" title="Max generated tokens">
-      <option value="256">256 tok</option>
-      <option value="512">512 tok</option>
-      <option value="1024" selected>1024 tok</option>
-      <option value="1536">1536 tok</option>
-    </select>
-    <label class="kv-toggle" title="Start a fresh 8K KV session vs continue current context">
-      <input type="checkbox" id="spotFreshKv" checked>
-      <span>Fresh KV</span>
-    </label>
     <button id="spotRun">Run</button>
-    <span class="stage-pill" id="stagePill">Idle</span>
+    <div class="opts-wrap">
+      <button type="button" id="optsBtn" class="secondary" title="Generation & session options">⚙</button>
+      <div class="opts-popover" id="optsPopover">
+        <label>
+          Max tokens
+          <select id="spotMaxNew">
+            <option value="1024">1024 tok</option>
+            <option value="2048">2048 tok</option>
+            <option value="2560" selected>2560 tok (apps)</option>
+            <option value="3584">3584 tok</option>
+          </select>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="spotFreshKv" checked>
+          <span>Fresh session</span>
+        </label>
+        <button type="button" id="openInspectorFromOpts" class="secondary">Pin hashes &amp; relay…</button>
+      </div>
+    </div>
+    <span class="stage-pill" id="stagePill">Connecting…</span>
   </section>
 
   <main class="desktop" id="desktop">
+    <nav class="desk-icons" aria-label="Desktop Shortcuts">
+      <button type="button" class="desk-icon" id="iconStudio">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>App Studio</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconNotes">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <span>AI Notes</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconAssistant">
+        <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Assistant</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconTerminal">
+        <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>Terminal</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconTelemetry">
+        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>Trust</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconSnake">
+        <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg>
+        <span>Retro Snake</span>
+      </button>
+      <button type="button" class="desk-icon" id="iconSynth">
+        <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span>Synth</span>
+      </button>
+    </nav>
+
     <div class="empty-state" id="emptyState">
       <div class="empty-card">
+        <button type="button" class="ghost empty-dismiss" id="welcomeDismiss" title="Dismiss">×</button>
         <h1>Confidential Neural Desktop</h1>
         <p>Every prompt, generated HTML5 app, and Linux shell turn is <strong>HPKE-sealed in your browser</strong>
           and verified locally against an <strong>Intel TDX quote</strong> and <strong>NVIDIA H100 P-384 SPDM
-          attestation</strong>. Generated apps run inside locked <code>sandbox="allow-scripts"</code> iframes with
-          <code>window.unimlOS.ask()</code> syscalls.</p>
+          attestation</strong>. Apps run inside locked <code>sandbox="allow-scripts"</code> iframes with
+          <code>window.unimlOS</code> syscalls.</p>
         <div style="display:flex; gap:8px; flex-wrap:wrap">
-          <button type="button" id="emptyConnect">Connect &amp; Attest ('k')</button>
+          <button type="button" id="emptySnake">Build Retro Snake</button>
           <button type="button" id="emptyNotes" class="secondary">Open AI Notes</button>
-          <button type="button" id="emptyTerm" class="secondary">Open Linux Terminal</button>
+          <button type="button" id="emptyTerm" class="secondary">Open Terminal</button>
         </div>
       </div>
     </div>
@@ -352,7 +440,7 @@
 
       <div class="section-title">Verification Steps</div>
       <div class="rows" id="inspectSteps">
-        <div class="row"><div class="mark">wait</div><div><b>Connect to run checks</b><span>7-step Intel TDX + NVIDIA H100 P-384 + HPKE</span></div></div>
+        <div class="row"><div class="mark">wait</div><div><b>Verifying trust…</b><span>7-step Intel TDX + NVIDIA H100 P-384 + HPKE</span></div></div>
       </div>
 
       <div class="section-title">Wire Transparency</div>
@@ -379,9 +467,8 @@
     verifyKeyResponse,
     verifyAnswerResponse,
     buildOsRequest,
-    extractHtmlApp,
+    analyzeHtmlApp,
     buildSandboxedAppDoc,
-    relayInfo,
     fetchKey,
     sendSealedFrame,
   } = UnimlOs;
@@ -496,6 +583,8 @@
   // ---- Desktop State & Guest Serialization Queue
   let sealPub = null;
   let attestedBaseline = null; // { weights, tokens, firmware, rtmr1 }
+  let connectPromise = null;
+  let welcomeDismissed = false;
   let lastKeySnapshot = null;
   let lastTurnSnapshot = null;
   let kvPos = 0;
@@ -509,6 +598,7 @@
   let stageStartMs = 0;
   let guestChain = Promise.resolve();
   const windowsById = new Map();
+  const sessionKv = new Map();
 
   function enqueueGuestTurn(taskFn) {
     const run = guestChain.then(taskFn, taskFn);
@@ -635,76 +725,93 @@
     return tps ? `${tdx} · ${gpu} · ${tps}` : `${tdx} · ${gpu}`;
   }
 
-  // ---- Core Guest Operations ('k' and 'o')
+  // ---- Core Guest Operations ('k' and 'o') with auto-attestation
   async function connectAndAttest() {
-    el("connect").disabled = true;
-    el("emptyConnect").disabled = true;
-    setStage("Attesting 'k' (TDX + H100 P-384)", true);
-    try {
-      const relay = el("relay").value.trim();
-      const { raw, challenge } = await fetchKey(relay);
-      const res = await verifyKeyResponse(raw, challenge, getVerifyOpts(false));
-      const snap = {
-        title: "Key Attestation ('k' · UNIMLKEY1)",
-        result: res,
-        wireSummary:
-          `Sent: 'k' || u32(32) || challenge(${hex(challenge).slice(0, 24)}…)\n` +
-          `Recv: ${raw.length} chars (key-statement, ${res.mode === 1 ? "gpu-chain, gpu-signed, gpu-signature, " : ""}quote)`,
-      };
-      lastKeySnapshot = snap;
-      renderInspector(snap);
+    if (connectPromise) return connectPromise;
+    connectPromise = (async () => {
+      el("connect").disabled = true;
+      setStage("Verifying TDX + H100 P-384 trust", true);
+      updateTrustHeader("", "verifying… · inspect");
+      try {
+        const relay = el("relay").value.trim();
+        const { raw, challenge } = await fetchKey(relay);
+        const res = await verifyKeyResponse(raw, challenge, getVerifyOpts(false));
+        const snap = {
+          title: "Key Attestation ('k' · UNIMLKEY1)",
+          result: res,
+          wireSummary:
+            `Sent: 'k' || u32(32) || challenge(${hex(challenge).slice(0, 24)}…)\n` +
+            `Recv: ${raw.length} chars (key-statement, ${res.mode === 1 ? "gpu-chain, gpu-signed, gpu-signature, " : ""}quote)`,
+        };
+        lastKeySnapshot = snap;
+        renderInspector(snap);
 
-      if (!res.good) {
-        sealPub = null;
-        attestedBaseline = null;
-        updateTrustHeader("bad", "key check FAILED · inspect");
-        setStage("Key attestation FAILED");
-        openInspector(snap);
+        if (!res.good) {
+          sealPub = null;
+          attestedBaseline = null;
+          updateTrustHeader("bad", "trust check FAILED · inspect");
+          setStage("Trust verification FAILED");
+          openInspector(snap);
+          return false;
+        }
+
+        sealPub = res.sealPub;
+        attestedBaseline = {
+          weights: res.hashes.weights,
+          tokens: res.hashes.tokens,
+          firmware: res.hashes.firmware,
+          rtmr1: res.quoteFields.RTMR1 || null,
+        };
+        activeModelName = res.model ? res.model.name : "Custom model";
+        activeMode = res.mode;
+        el("modelBadge").className = "pill " + (res.model && res.model.id !== "unloaded" ? "ok" : "warn");
+        el("modelBadge").textContent = activeModelName;
+        updateKv(0, kvMost);
+        updateTrustHeader(
+          res.mode === 1 ? "ok" : "warn",
+          res.mode === 1 ? "TDX ✓ · H100 CC ✓ · HPKE ✓" : "TDX ✓ · ordinary (dev) · HPKE ✓"
+        );
+        setStage("Attested & ready");
+        refreshTelemetryWindows();
+        return true;
+      } catch (err) {
+        if (err && (err.busy || err.status === 503)) {
+          updateTrustHeader("warn", "busy (503) · retry");
+          setStage("Guest busy (503) — retry shortly");
+        } else {
+          updateTrustHeader("bad", "offline · retry");
+          setStage(String(err && err.message ? err.message : err));
+        }
         return false;
+      } finally {
+        el("connect").disabled = false;
+        connectPromise = null;
       }
-
-      sealPub = res.sealPub;
-      attestedBaseline = {
-        weights: res.hashes.weights,
-        tokens: res.hashes.tokens,
-        firmware: res.hashes.firmware,
-        rtmr1: res.quoteFields.RTMR1 || null,
-      };
-      activeModelName = res.model ? res.model.name : "Custom model";
-      activeMode = res.mode;
-      el("modelBadge").className = "pill " + (res.model && res.model.id !== "unloaded" ? "ok" : "warn");
-      el("modelBadge").textContent = activeModelName;
-      updateKv(0, kvMost);
-      updateTrustHeader(
-        res.mode === 1 ? "ok" : "warn",
-        res.mode === 1 ? "TDX ✓ · H100 CC ✓ · HPKE ✓" : "TDX ✓ · ordinary (dev) · HPKE ✓"
-      );
-      setStage("Attested & ready");
-      refreshTelemetryWindows();
-      return true;
-    } catch (err) {
-      if (err.busy || err.status === 503) {
-        setStage("Guest busy (503) — retry shortly");
-      } else {
-        updateTrustHeader("bad", "connect error · inspect");
-        setStage(String(err.message || err));
-      }
-      return false;
-    } finally {
-      el("connect").disabled = false;
-      el("emptyConnect").disabled = false;
-    }
+    })();
+    return connectPromise;
   }
 
-  async function runSealedTurn({ cmd, osMode = 0, reset = false, maxNew = 512 }) {
-    if (!sealPub) throw new Error("Not attested yet — click Connect & Attest ('k') first.");
+  async function ensureAttested() {
+    if (sealPub) return true;
+    const ok = await connectAndAttest();
+    if (!ok || !sealPub) {
+      throw new Error("Trust verification failed or relay unreachable.");
+    }
+    return true;
+  }
+
+  async function runSealedTurn({ cmd, osMode = 0, reset = false, maxNew = 512, onPhase = null }) {
+    await ensureAttested();
     return enqueueGuestTurn(async () => {
       let verificationFailed = false;
       try {
+        if (onPhase) onPhase(1);
         setStage("Sealing HPKE → H100 CC inference", true);
         const relay = el("relay").value.trim();
         const req = await buildOsRequest({ sealPub, maxNew, reset, osMode, cmd });
+        if (onPhase) onPhase(2);
         const raw = await sendSealedFrame(relay, "o", req.sealed);
+        if (onPhase) onPhase(3);
         setStage("Verifying TDX & P-384 → Mounting", true);
         const res = await verifyAnswerResponse(raw, {
           challenge: req.challenge,
@@ -730,6 +837,7 @@
           throw new Error("Attestation check failed for this turn — output discarded.");
         }
 
+        if (onPhase) onPhase(4);
         if (res.model) {
           activeModelName = res.model.name;
           el("modelBadge").textContent = activeModelName;
@@ -766,7 +874,7 @@
 
   // ---- Window Manager
   function refreshEmptyState() {
-    el("emptyState").style.display = windowsById.size === 0 ? "flex" : "none";
+    el("emptyState").style.display = (!welcomeDismissed && windowsById.size === 0) ? "flex" : "none";
   }
 
   function renderMinimizedDock() {
@@ -795,15 +903,25 @@
     win.el.classList.add("focused");
   }
 
-  function createWindow({ title, width = 560, height = 430, badgeText = null, proofSnap = null }) {
+  function focusIframeLater(iframe) {
+    setTimeout(() => {
+      try {
+        iframe.focus();
+        if (iframe.contentWindow) iframe.contentWindow.focus();
+      } catch {}
+    }, 30);
+  }
+
+  function createWindow({ title, width = 620, height = 460, badgeText = null, proofSnap = null }) {
     const id = "win-" + (++winSeq);
     const desk = el("desktop");
     const rect = desk.getBoundingClientRect();
-    const w = Math.min(width, Math.max(320, (rect.width || 900) - 24));
-    const h = Math.min(height, Math.max(240, (rect.height || 600) - 24));
-    const offset = ((winSeq - 1) % 7) * 26;
-    const left = Math.max(8, Math.min(24 + offset, Math.max(8, (rect.width || 900) - w - 12)));
-    const top = Math.max(8, Math.min(18 + offset, Math.max(8, (rect.height || 600) - h - 12)));
+    const minLeft = (rect.width || 900) > 720 ? 112 : 12;
+    const w = Math.min(width, Math.max(320, (rect.width || 960) - minLeft - 16));
+    const h = Math.min(height, Math.max(240, (rect.height || 620) - 24));
+    const offset = ((winSeq - 1) % 6) * 24;
+    const left = Math.max(minLeft, Math.min(minLeft + offset, Math.max(minLeft, (rect.width || 960) - w - 12)));
+    const top = Math.max(8, Math.min(14 + offset, Math.max(8, (rect.height || 620) - h - 12)));
 
     const winEl = make("div", null, "win focused");
     winEl.style.left = `${left}px`;
@@ -859,7 +977,12 @@
       openInspector(winObj.proofSnap);
     });
 
-    winEl.addEventListener("pointerdown", () => focusWindow(id));
+    winEl.addEventListener("pointerdown", (ev) => {
+      focusWindow(id);
+      if (winObj.iframe && !winObj.iframe.hidden && !ev.target.closest("input,textarea,button")) {
+        focusIframeLater(winObj.iframe);
+      }
+    });
 
     minBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -933,21 +1056,20 @@
     winObj.badgeBtn.hidden = false;
   }
 
-  // ---- Window Constructors
-  function openSandboxedAppWindow({ title, rawHtml, res, snap }) {
+  // ---- Immediate-Open Generative App Window (live build steps -> verified iframe)
+  function openGenerativeAppWindow({ title, prompt, maxNew = 2560, reset = true }) {
     const winObj = createWindow({
       title,
-      width: 640,
-      height: 500,
-      badgeText: res ? formatWindowBadge(res) : "sandboxed",
-      proofSnap: snap || null,
+      width: 760,
+      height: 560,
+      badgeText: "building…",
     });
-    if (res) setWindowProof(winObj, res, snap);
+    winObj.badgeBtn.className = "pill warn click";
 
     const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
     winObj.bridgeToken = bridgeToken;
 
-    let currentRaw = extractHtmlApp(rawHtml);
+    let currentRaw = "";
     let showingSource = false;
 
     const srcToggle = make("button", "Source", "win-ctl");
@@ -955,27 +1077,59 @@
     srcToggle.style.width = "auto";
     srcToggle.style.padding = "0 7px";
     srcToggle.title = "Toggle HTML source";
+    srcToggle.hidden = true;
     winObj.actions.insertBefore(srcToggle, winObj.actions.firstChild);
+
+    // Live build progress card shown immediately while H100 CC synthesizes & quotes
+    const buildCard = make("div", null, "build-card");
+    const buildHeading = make("strong", `Building “${title}” inside H100 Confidential Mode`);
+    const buildElapsed = make("span", "0.0s", "pill");
+    const stepLabels = [
+      "1. HPKE-sealing prompt to attested X25519 key",
+      "2. H100 CC Qwen3-4B synthesizing HTML5 app",
+      "3. Verifying Intel TDX & H100 P-384 quotes",
+      "4. Mounting locked sandbox iframe",
+    ];
+    const stepsBox = make("div", null, "build-steps");
+    const stepEls = stepLabels.map((txt) => {
+      const row = make("div", txt, "build-step");
+      stepsBox.append(row);
+      return row;
+    });
+    const buildRetry = make("button", "Retry", "secondary");
+    buildRetry.type = "button";
+    buildRetry.hidden = true;
+    buildCard.append(buildHeading, buildElapsed, stepsBox, buildRetry);
+
+    const truncBar = make("div", null, "trunc-bar");
+    truncBar.hidden = true;
+    const truncMsg = make("span", "Output hit the token limit and may be incomplete.");
+    const truncRetryBtn = make("button", "Retry with 3584 tok", "secondary");
+    truncRetryBtn.type = "button";
+    truncRetryBtn.style.padding = "3px 9px";
+    truncRetryBtn.style.fontSize = "0.75rem";
+    truncBar.append(truncMsg, truncRetryBtn);
 
     const iframe = document.createElement("iframe");
     iframe.className = "win-frame";
     iframe.setAttribute("sandbox", "allow-scripts");
     iframe.setAttribute("referrerpolicy", "no-referrer");
-    iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
+    iframe.hidden = true;
     winObj.iframe = iframe;
 
-    const srcPre = make("pre", currentRaw, "win-source");
+    const srcPre = make("pre", "", "win-source");
     srcPre.hidden = true;
 
     const refineBar = make("form", null, "win-refine");
+    refineBar.hidden = true;
     const refineInput = document.createElement("input");
     refineInput.type = "text";
-    refineInput.placeholder = "Refine this app (continues KV, osMode=1)…";
+    refineInput.placeholder = "Refine this app (continues KV)…";
     const refineBtn = make("button", "Refine");
     refineBtn.type = "submit";
     refineBar.append(refineInput, refineBtn);
 
-    winObj.body.append(iframe, srcPre, refineBar);
+    winObj.body.append(truncBar, buildCard, iframe, srcPre, refineBar);
 
     srcToggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -985,33 +1139,127 @@
       srcToggle.textContent = showingSource ? "App" : "Source";
     });
 
+    async function runBuild(tokensLimit, forceReset) {
+      buildCard.hidden = false;
+      buildRetry.hidden = true;
+      truncBar.hidden = true;
+      iframe.hidden = true;
+      srcPre.hidden = true;
+      srcToggle.hidden = true;
+      refineBar.hidden = true;
+
+      const t0 = performance.now();
+      const timer = setInterval(() => {
+        buildElapsed.textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+      }, 100);
+
+      const setPhase = (idx) => {
+        stepEls.forEach((s, i) => {
+          s.className = "build-step" + (i < idx - 1 ? " done" : i === idx - 1 ? " active" : "");
+        });
+      };
+      setPhase(1);
+
+      try {
+        const { res, snap } = await runSealedTurn({
+          cmd: prompt,
+          osMode: 1,
+          reset: forceReset,
+          maxNew: tokensLimit,
+          onPhase: setPhase,
+        });
+        clearInterval(timer);
+        if (!windowsById.has(winObj.id)) return; // closed while building
+
+        const analyzed = analyzeHtmlApp(res.text);
+        currentRaw = analyzed.html;
+        srcPre.textContent = currentRaw;
+        iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
+        buildCard.hidden = true;
+        iframe.hidden = false;
+        srcToggle.hidden = false;
+        refineBar.hidden = false;
+        truncBar.hidden = !analyzed.truncated;
+        setWindowProof(winObj, res, snap);
+        focusIframeLater(iframe);
+      } catch (err) {
+        clearInterval(timer);
+        if (!windowsById.has(winObj.id)) return;
+        stepEls.forEach((s) => { if (s.classList.contains("active")) s.className = "build-step fail"; });
+        buildHeading.textContent = String(err && err.message ? err.message : err);
+        winObj.badgeBtn.className = "pill bad click";
+        winObj.badgeBtn.textContent = err && (err.busy || err.status === 503) ? "busy (503)" : "failed";
+        buildRetry.hidden = false;
+      }
+    }
+
+    buildRetry.onclick = () => {
+      buildHeading.textContent = `Building “${title}” inside H100 Confidential Mode`;
+      runBuild(maxNew, reset);
+    };
+    truncRetryBtn.onclick = () => {
+      buildHeading.textContent = `Rebuilding “${title}” (3584 tok)…`;
+      runBuild(3584, true);
+    };
+
     refineBar.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const prompt = refineInput.value.trim();
-      if (!prompt) return;
+      const refinePrompt = refineInput.value.trim();
+      if (!refinePrompt) return;
       refineBtn.disabled = true;
       refineInput.disabled = true;
       try {
-        const maxNew = Number(el("spotMaxNew").value) || 1024;
-        const { res: r2, snap: s2 } = await runSealedTurn({ cmd: prompt, osMode: 1, reset: false, maxNew });
-        currentRaw = extractHtmlApp(r2.text);
+        const tokensLimit = Number(el("spotMaxNew").value) || 2560;
+        const { res: r2, snap: s2 } = await runSealedTurn({
+          cmd: refinePrompt,
+          osMode: 1,
+          reset: false,
+          maxNew: tokensLimit,
+        });
+        const analyzed = analyzeHtmlApp(r2.text);
+        currentRaw = analyzed.html;
         iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
         srcPre.textContent = currentRaw;
+        truncBar.hidden = !analyzed.truncated;
         setWindowProof(winObj, r2, s2);
         refineInput.value = "";
+        focusIframeLater(iframe);
       } catch (err) {
-        refineInput.placeholder = String(err.message || err);
+        refineInput.placeholder = String(err && err.message ? err.message : err);
       } finally {
         refineBtn.disabled = false;
         refineInput.disabled = false;
       }
     });
 
+    runBuild(maxNew, reset);
+    return winObj;
+  }
+
+  function openSandboxedFragmentWindow({ title, rawHtml, res, snap }) {
+    const winObj = createWindow({
+      title,
+      width: 640,
+      height: 480,
+      badgeText: res ? formatWindowBadge(res) : "sandboxed",
+      proofSnap: snap || null,
+    });
+    if (res) setWindowProof(winObj, res, snap);
+    const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
+    winObj.bridgeToken = bridgeToken;
+    const iframe = document.createElement("iframe");
+    iframe.className = "win-frame";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.srcdoc = buildSandboxedAppDoc(rawHtml, bridgeToken);
+    winObj.iframe = iframe;
+    winObj.body.append(iframe);
+    focusIframeLater(iframe);
     return winObj;
   }
 
   function openBuiltInNotesWindow() {
-    const winObj = createWindow({ title: "AI Notes & Writer (sandboxed syscall app)", width: 620, height: 460 });
+    const winObj = createWindow({ title: "AI Notes & Writer", width: 640, height: 470 });
     const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
     winObj.bridgeToken = bridgeToken;
     const iframe = document.createElement("iframe");
@@ -1021,11 +1269,12 @@
     iframe.srcdoc = buildSandboxedAppDoc(BUILTIN_NOTES_HTML, bridgeToken);
     winObj.iframe = iframe;
     winObj.body.append(iframe);
+    focusIframeLater(iframe);
     return winObj;
   }
 
   function openAssistantWindow(initialPrompt = null, initialMaxNew = 512, initialReset = true) {
-    const winObj = createWindow({ title: "Neural Assistant (osMode=2)", width: 520, height: 460 });
+    const winObj = createWindow({ title: "Neural Assistant", width: 540, height: 460 });
     let resetNext = initialReset;
 
     const log = make("div", null, "scroll-pad");
@@ -1037,7 +1286,7 @@
     const inp = document.createElement("input");
     inp.type = "text";
     inp.placeholder = "Ask the Neural Assistant…";
-    const newBtn = make("button", "Fresh KV", "secondary");
+    const newBtn = make("button", "New session", "secondary");
     newBtn.type = "button";
     const sendBtn = make("button", "Send");
     sendBtn.type = "submit";
@@ -1047,7 +1296,7 @@
     newBtn.addEventListener("click", () => {
       resetNext = true;
       const note = make("div", null, "chat-msg");
-      note.append(make("div", "session", "who"), make("div", "Next turn will reset the KV session (flags bit 0 = 1).", "txt"));
+      note.append(make("div", "session", "who"), make("div", "Next message starts a fresh 8K context session.", "txt"));
       log.append(note);
       log.scrollTop = log.scrollHeight;
     });
@@ -1071,14 +1320,14 @@
           prevBtn.type = "button";
           prevBtn.style.padding = "2px 8px";
           prevBtn.style.fontSize = "0.72rem";
-          prevBtn.onclick = () => openSandboxedAppWindow({ title: "Assistant Widget", rawHtml: res.text, res, snap });
+          prevBtn.onclick = () => openSandboxedFragmentWindow({ title: "Assistant Widget", rawHtml: res.text, res, snap });
           meta.append(prevBtn);
         }
         a.append(meta);
         log.append(a);
       } catch (err) {
         const e = make("div", null, "chat-msg");
-        e.append(make("div", "error", "who"), make("div", String(err.message || err), "txt"));
+        e.append(make("div", "error", "who"), make("div", String(err && err.message ? err.message : err), "txt"));
         log.append(e);
       } finally {
         log.scrollTop = log.scrollHeight;
@@ -1100,8 +1349,8 @@
     return winObj;
   }
 
-  function openTerminalWindow(initialCmd = null, initialMaxNew = 256, initialReset = true) {
-    const winObj = createWindow({ title: "Linux Terminal (user@uniml:~$ · osMode=0)", width: 600, height: 430 });
+  function openTerminalWindow(initialCmd = null, initialMaxNew = 512, initialReset = true) {
+    const winObj = createWindow({ title: "Linux Terminal (user@uniml:~$)", width: 610, height: 430 });
     let resetNext = initialReset;
     const hist = [];
     let hIdx = -1;
@@ -1116,20 +1365,20 @@
       log.append(e);
       log.scrollTop = log.scrollHeight;
     };
-    addEntry("sys", null, "Ubuntu Linux simulation inside H100 CC. Every command is HPKE-sealed ('o', osMode=0).", null);
+    addEntry("sys", null, "Ubuntu Linux simulation inside H100 CC. Every command is HPKE-sealed and attested.", null);
 
     const chips = make("div", null, "term-chips");
     for (const c of ["uname -a", "ls -la /", "cat /etc/os-release", "free -h", 'python3 -c "print(2**32)"']) {
       const b = make("button", c, "chip");
       b.type = "button";
-      b.onclick = () => runCmd(c, Number(el("spotMaxNew").value) || 256);
+      b.onclick = () => runCmd(c, 512);
       chips.append(b);
     }
     const resetChip = make("button", "New session", "chip");
     resetChip.type = "button";
     resetChip.onclick = () => {
       resetNext = true;
-      addEntry("sys", null, "[next command resets OS session (flags bit 0 = 1)]", null);
+      addEntry("sys", null, "[next command starts a fresh OS session]", null);
     };
     chips.append(resetChip);
 
@@ -1157,7 +1406,7 @@
         setWindowProof(winObj, res, snap);
         addEntry("turn", cmd, res.text, `${formatWindowBadge(res)} · ${res.went.length} in / ${res.came.length} out · ${res.pace}`);
       } catch (err) {
-        addEntry("err", cmd, String(err.message || err), null);
+        addEntry("err", cmd, String(err && err.message ? err.message : err), null);
       } finally {
         ta.disabled = false;
         runBtn.disabled = false;
@@ -1169,7 +1418,7 @@
       const cmd = ta.value.trim();
       if (!cmd) return;
       ta.value = "";
-      runCmd(cmd, Number(el("spotMaxNew").value) || 256);
+      runCmd(cmd, 512);
     };
     ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
@@ -1189,11 +1438,11 @@
   }
 
   function openStudioWindow() {
-    const winObj = createWindow({ title: "App Studio · 1-Click Generative Apps", width: 610, height: 440 });
+    const winObj = createWindow({ title: "App Studio · 1-Click Generative Apps", width: 620, height: 450 });
     const pad = make("div", null, "scroll-pad");
-    pad.append(make("p", "Click any preset to synthesize a verified, sandboxed HTML5 app in H100 CC mode (osMode=1):", null));
+    pad.append(make("p", "Click any preset to synthesize a verified, sandboxed HTML5 app in H100 CC mode:", null));
     const grid = make("div", null, "studio-grid");
-    for (const item of PRIMARY_SUGGESTIONS) {
+    for (const item of ALL_SUGGESTIONS) {
       const card = make("button", null, "preset-card");
       card.type = "button";
       card.append(make("b", item.label), make("span", item.prompt.slice(0, 72) + "…"));
@@ -1261,39 +1510,20 @@
     }
   }
 
-  async function launchPrompt({ prompt, osMode, maxNew, reset }) {
-    if (!sealPub) {
-      el("spotInput").value = prompt;
-      el("spotMode").value = String(osMode);
-      setStage("Click Connect & Attest ('k') first");
-      return;
-    }
+  function launchPrompt({ prompt, osMode, maxNew, reset, customTitle = null }) {
     if (osMode === 1) {
-      try {
-        const { res, snap } = await runSealedTurn({ cmd: prompt, osMode: 1, reset, maxNew });
-        const title = prompt.length > 36 ? prompt.slice(0, 36) + "…" : prompt;
-        openSandboxedAppWindow({ title, rawHtml: res.text, res, snap });
-      } catch (err) {
-        if (err.busy || err.status === 503) setStage("Guest busy (503) — retry shortly");
-      }
-    } else if (osMode === 2) {
-      openAssistantWindow(prompt, maxNew, reset);
-    } else {
-      openTerminalWindow(prompt, maxNew, reset);
+      const title = customTitle || (prompt.length > 36 ? prompt.slice(0, 36) + "…" : prompt);
+      return openGenerativeAppWindow({ title, prompt, maxNew, reset });
     }
+    if (osMode === 2) {
+      return openAssistantWindow(prompt, maxNew, reset);
+    }
+    return openTerminalWindow(prompt, maxNew, reset);
   }
 
   function launchSuggestion(item) {
-    if (!sealPub) {
-      el("spotInput").value = item.prompt;
-      el("spotMode").value = "1";
-      el("spotMaxNew").value = "1024";
-      el("spotFreshKv").checked = true;
-      setStage("Filled Spotlight — click Connect & Attest ('k') to build");
-      el("connect").focus();
-      return;
-    }
-    launchPrompt({ prompt: item.prompt, osMode: 1, maxNew: 1024, reset: true });
+    const maxNew = Number(el("spotMaxNew").value) || 2560;
+    return launchPrompt({ prompt: item.prompt, osMode: 1, maxNew, reset: true, customTitle: item.label });
   }
 
   function renderSuggestions() {
@@ -1313,7 +1543,8 @@
   // ---- Strict postMessage Bridge for sandbox="allow-scripts" iframes
   window.addEventListener("message", async (ev) => {
     const d = ev.data;
-    if (!d || d.type !== "unimlOS:ask") return;
+    if (!d || typeof d.type !== "string" || !d.type.startsWith("unimlOS:")) return;
+
     let owner = null;
     for (const w of windowsById.values()) {
       if (w.iframe && ev.source === w.iframe.contentWindow && typeof d.token === "string" && d.token === w.bridgeToken) {
@@ -1328,28 +1559,63 @@
         owner.iframe.contentWindow.postMessage({ type: "unimlOS:reply", id: d.id, token: owner.bridgeToken, ...payload }, "*");
       }
     };
-    try {
-      const maxNew = Math.max(1, Math.min(2048, Number(d.maxNew) || 512));
-      const osMode = Number.isInteger(d.osMode) && d.osMode >= 0 && d.osMode <= 3 ? d.osMode : 2;
-      const { res, snap } = await runSealedTurn({
-        cmd: String(d.prompt || ""),
-        osMode,
-        reset: Boolean(d.reset),
-        maxNew,
-      });
-      setWindowProof(owner, res, snap);
-      reply({ ok: true, text: res.text, pace: res.pace, pos: kvPos, most: kvMost });
-    } catch (err) {
-      reply({ ok: false, error: err.busy || err.status === 503 ? "Guest busy (503) — please retry in a moment." : String(err.message || err) });
+
+    if (d.type === "unimlOS:kv") {
+      const key = String(d.key ?? "");
+      if (!key) return reply({ ok: false, error: "empty key" });
+      if (d.op === "get") {
+        return reply({ ok: true, value: sessionKv.has(key) ? sessionKv.get(key) : null });
+      }
+      if (d.op === "set") {
+        sessionKv.set(key, d.val === undefined ? null : d.val);
+        return reply({ ok: true, value: true });
+      }
+      return reply({ ok: false, error: "unknown kv op" });
+    }
+
+    if (d.type === "unimlOS:openApp") {
+      const prompt = String(d.prompt || "").trim();
+      if (!prompt) return reply({ ok: false, error: "openApp requires a non-empty prompt" });
+      const title = d.title ? String(d.title).slice(0, 48) : null;
+      launchPrompt({ prompt, osMode: 1, maxNew: Number(el("spotMaxNew").value) || 2560, reset: true, customTitle: title });
+      return reply({ ok: true, value: true });
+    }
+
+    if (d.type === "unimlOS:ask") {
+      try {
+        const maxNew = Math.max(1, Math.min(3584, Number(d.maxNew) || 512));
+        const osMode = Number.isInteger(d.osMode) && d.osMode >= 0 && d.osMode <= 3 ? d.osMode : 2;
+        const { res, snap } = await runSealedTurn({
+          cmd: String(d.prompt || ""),
+          osMode,
+          reset: Boolean(d.reset),
+          maxNew,
+        });
+        setWindowProof(owner, res, snap);
+        reply({ ok: true, text: res.text, pace: res.pace, pos: kvPos, most: kvMost });
+      } catch (err) {
+        reply({ ok: false, error: err && (err.busy || err.status === 503) ? "Guest busy (503) — please retry in a moment." : String(err && err.message ? err.message : err) });
+      }
     }
   });
 
   // ---- UI Wire-up
   el("connect").addEventListener("click", connectAndAttest);
-  el("emptyConnect").addEventListener("click", connectAndAttest);
   el("trustPill").addEventListener("click", () => openInspector(null));
   el("drawerClose").addEventListener("click", closeInspector);
   el("drawerBackdrop").addEventListener("click", closeInspector);
+
+  el("optsBtn").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    el("optsPopover").classList.toggle("open");
+  });
+  document.addEventListener("click", (ev) => {
+    if (!ev.target.closest(".opts-wrap")) el("optsPopover").classList.remove("open");
+  });
+  el("openInspectorFromOpts").addEventListener("click", () => {
+    el("optsPopover").classList.remove("open");
+    openInspector(null);
+  });
 
   el("fillQwen4B").addEventListener("click", () => {
     const m = KNOWN_MODELS["qwen3-4b"];
@@ -1374,7 +1640,7 @@
     const prompt = el("spotInput").value.trim();
     if (!prompt) return;
     const osMode = Number(el("spotMode").value);
-    const maxNew = Number(el("spotMaxNew").value) || 1024;
+    const maxNew = osMode === 1 ? (Number(el("spotMaxNew").value) || 2560) : Math.min(Number(el("spotMaxNew").value) || 512, 1536);
     const reset = el("spotFreshKv").checked;
     el("spotInput").value = "";
     launchPrompt({ prompt, osMode, maxNew, reset });
@@ -1389,22 +1655,30 @@
     renderSuggestions();
   });
 
+  el("welcomeDismiss").addEventListener("click", () => {
+    welcomeDismissed = true;
+    refreshEmptyState();
+  });
+
   el("dockStudio").addEventListener("click", openStudioWindow);
+  el("iconStudio").addEventListener("click", openStudioWindow);
   el("dockNotes").addEventListener("click", openBuiltInNotesWindow);
+  el("iconNotes").addEventListener("click", openBuiltInNotesWindow);
   el("emptyNotes").addEventListener("click", openBuiltInNotesWindow);
   el("dockAssistant").addEventListener("click", () => openAssistantWindow());
+  el("iconAssistant").addEventListener("click", () => openAssistantWindow());
   el("dockTerminal").addEventListener("click", () => openTerminalWindow());
+  el("iconTerminal").addEventListener("click", () => openTerminalWindow());
   el("emptyTerm").addEventListener("click", () => openTerminalWindow());
   el("dockTelemetry").addEventListener("click", openTelemetryWindow);
+  el("iconTelemetry").addEventListener("click", openTelemetryWindow);
+  el("iconSnake").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[0]));
+  el("emptySnake").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[0]));
+  el("iconSynth").addEventListener("click", () => launchSuggestion(PRIMARY_SUGGESTIONS[1]));
 
   renderSuggestions();
   updateKv(0, 8192);
-
-  relayInfo(el("relay").value.trim()).then((info) => {
-    if (sealPub) return;
-    const hint = info.modelHint ? ` (${info.modelHint})` : "";
-    setStage(info.guestReachable ? `Relay up; guest ready${hint}` : "Relay up; waiting for guest");
-  }).catch(() => {});
+  connectAndAttest();
 })();
 </script>
 </body>
