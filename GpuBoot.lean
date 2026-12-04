@@ -89,6 +89,7 @@ structure Machine where
   last token if the prior turn hit `maxNew` without stopping on an end token. -/
   osStarted : Bool := false
   osNeedsToken : Option UInt32 := none
+  osMode : UInt8 := 0
   /-- Where requests for quotes are put for the host to see (`Kernel/Quote.lean`): nowhere until the
   first is made. Once the host has taken a request and not finished it, that memory is the host's to
   write whenever it likes, and no more are asked. -/
@@ -575,7 +576,7 @@ def generate (m : Machine) (prompt : Array UInt32) (count : Nat) (through : Bool
     let ticks := (← Hw.ticks) - startTicks
     let share (i : Nat) : UInt64 := (runner.spent[i]! - startSpent[i]!) * 1000 / (max ticks 1)
     say s!"gpu-boot: of the time, in thousandths: writing the list {share 0}, the card taking it {share 1}, waiting for the mark {share 2}"
-  m := if reset then { m with osStarted := false, osNeedsToken := none } else m
+  m := if reset then { m with osStarted := false, osNeedsToken := none, osMode := 0 } else m
   return ({ m with model := some model }, out, middle - before, after - middle, needsToken)
 
 /-- How fast, in words. -/
@@ -714,15 +715,27 @@ def askSealed (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let (m, qLines) ← quoteReport m report
   return (m, s!"sealed-answer: {hexOf enclosed}\n{gpuLines}{qLines}")
 
-/-- System prompt for the sealed confidential OS shell session (`'o'`). -/
+/-- System prompts for the sealed confidential OS modes (`'o'`, `flags` bits 2:1). -/
 def osSystemPrompt : String :=
   "You are an Ubuntu Linux bash terminal running as user@uniml in /home/user (initially empty). " ++
   "Execute each command on your virtual filesystem (/home/user, /etc, /tmp), remembering created files, cwd, and env across turns. " ++
   "Print ONLY the raw stdout/stderr that bash prints. " ++
   "Never echo the command, never add explanations, prompts, or markdown fences."
 
-/-- A sealed multi-turn OS shell command (`'o'`): HPKE-sealed like `'e'` with payload
-`u32 maxNew || u8 flags (bit 0 = reset) || utf8 cmd`, advancing the KV cache across turns. -/
+def osAppPrompt : String :=
+  "You are the GUI application synthesizer of unimlOS. " ++
+  "Output ONLY a complete, self-contained HTML5 document (<!doctype html><html>...</html>) with inline <style> and <script>. " ++
+  "Use a clean modern dark interface (#121514 background, #e8ecea text, #43c59e accent), responsive layout fitting its window, and full working interactivity (DOM, Canvas, SVG, or WebAudio as appropriate). " ++
+  "STRICT RULES: zero markdown code fences, zero commentary outside HTML, and zero external URLs, CDNs, images, or fetch() calls. " ++
+  "For dynamic intelligent actions inside the app, you may optionally call await window.unimlOS.ask(prompt, { maxNew: 256 }) which returns { text, pace }."
+
+def osKernelPrompt : String :=
+  "You are the unimlOS Neural Assistant. " ++
+  "Maintain virtual notes, files, tasks, and variables across turns. " ++
+  "Answer concisely and accurately in plain text or clean inline HTML widget fragments (without markdown fences or external URLs) when visual or interactive output helps."
+
+/-- A sealed multi-turn OS command (`'o'`): HPKE-sealed like `'e'` with payload
+`u32 maxNew || u8 flags (bit 0 = reset, bits 2:1 = osMode 0..3) || utf8 cmd`, advancing the KV cache across turns. -/
 def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let some (challenge, replyPub, questionBody) := Uniml.Proof.openQuestion? m.sealKey body
     | fail "sealed question did not open"
@@ -731,7 +744,20 @@ def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   if maxNew == 0 then fail "os command with zero maxNew"
   let flags := questionBody.get! 4
   let startNew := (flags &&& 1) != 0 || !m.osStarted
-  let cmdBytes := questionBody.extract 5 questionBody.size
+  let osMode := (flags >>> 1) &&& 3
+  let rawCmd := questionBody.extract 5 questionBody.size
+  let (sysBytes, cmdBytes) : ByteArray × ByteArray :=
+    if osMode == 3 then
+      match (List.range rawCmd.size).find? (fun i => rawCmd.get! i == 0) with
+      | some sep => (rawCmd.extract 0 sep, rawCmd.extract (sep + 1) rawCmd.size)
+      | none => (osKernelPrompt.toUTF8, rawCmd)
+    else if osMode == 1 then
+      (osAppPrompt.toUTF8, rawCmd)
+    else if osMode == 2 then
+      (osKernelPrompt.toUTF8, rawCmd)
+    else
+      (osSystemPrompt.toUTF8, rawCmd)
+  if cmdBytes.isEmpty then fail "os command with empty user input"
   let (m, model) ← modelReady m
   let some (tokens, tokensHash) := m.tokens | fail "no tokenizer has been sent"
   if hexOf tokensHash != model.config.tokensHash then fail "the tokenizer that was sent is not the one this model knows"
@@ -740,7 +766,7 @@ def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   let mut prompt : Array UInt32 := #[]
   if startNew then
     prompt := #[Qwen.startOfTurn]
-    prompt ← plain ("system\n" ++ osSystemPrompt) prompt
+    prompt ← IO.ofExcept (tokens.plainIds ("system\n".toUTF8 ++ sysBytes) prompt)
     prompt ← plain "\n" (prompt.push Qwen.endOfTurn)
   else
     if let some tok := m.osNeedsToken then
@@ -753,7 +779,7 @@ def askOs (m : Machine) (body : ByteArray) : IO (Machine × String) := do
   prompt ← plain "\n\n" (prompt.push 151667)
   prompt ← plain "\n\n" (prompt.push 151668)
   let (m, out, first, rest, needsToken) ← generate m prompt maxNew false (reset := startNew)
-  let m := { m with osStarted := true, osNeedsToken := needsToken }
+  let m := { m with osStarted := true, osNeedsToken := needsToken, osMode }
   let some (_, weights) := m.weights | fail "no weights"
   let (mode, chainHash, measHash, gpuLines) := cardEvidence m
   let answer := tokens.text out

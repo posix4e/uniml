@@ -237,13 +237,13 @@ def scoreBucket : Nat := 256
 `weights` is where the channel sees the weights; `at_` is a stretch of the channel's address space
 for the arrays, with nothing else in it. `never` names up to two tokens never to pick (0xffffffff
 for none). The runner's queue must be empty, and its slot table stays the model's. -/
-def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 4096)
+def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 8192)
     (never : UInt32 × UInt32 := (0xffffffff, 0xffffffff)) (cfg : Config := qwen3_0_6b) : Job (Runner × Qwen) := do
   if runner.jobs != 0 then refuse "the runner has jobs queued"
   let space := runner.channel.session.space
   -- All arrays are the card's alone, in card memory, in pages of 2 MiB. The small ones share one
   -- such page, zeroed so confidential-mode writes to it are tracked cleanly.
-  if most == 0 || most > 4096 || most % 4 != 0 then refuse "more positions than the arrays are laid out for"
+  if most == 0 || most > 8192 || most % 4 != 0 then refuse "more positions than the arrays are laid out for"
   let qDim := cfg.qHeads * 128
   let kDim := cfg.kvHeads * 128
   let qkvDim := qDim + 2 * kDim
@@ -271,7 +271,7 @@ def fresh (runner : Runner) (weights : UInt64) (at_ : UInt64) (most : Nat := 409
   let (_, mxAt, mxBytes) ← large (qDim * 8 * 16) (at_ + 0x0c000000)
   let (_, partAt, partBytes) ← large (16 * vocabulary * 4) (at_ + 0x10000000)
   let (_, kcAt, cacheBytes) ← large (cfg.layers * most * kDim * 4) (at_ + 0x20000000)
-  let (_, vcAt, _) ← large (cfg.layers * most * kDim * 4) (at_ + 0x60000000)
+  let (_, vcAt, _) ← large (cfg.layers * most * kDim * 4) (at_ + 0x80000000)
   let s := (sAt, sBytes)
   let mx := (mxAt, mxBytes)
   let part := (partAt, partBytes)

@@ -103,7 +103,7 @@
     <nav>
       <a href="#results">Results</a><a href="#stack">Architecture</a><a href="#findings">How CC works</a>
       <a href="#trust">Trust &amp; limits</a><a href="#try">Try it</a>
-      <a href="os.html">OS Terminal</a>
+      <a href="os.html">unimlOS Desktop</a>
       <a href="https://github.com/posix4e/uniml">GitHub</a>
     </nav>
   </div>
@@ -117,7 +117,7 @@
     SPDM attestation.</p>
   <div class="actions">
     <a class="button main" href="#results">Jump to results</a>
-    <a class="button" href="os.html">Confidential OS terminal</a>
+    <a class="button" href="os.html">Launch unimlOS Desktop</a>
     <a class="button" href="#try">Try it</a>
     <a class="button" href="https://github.com/posix4e/uniml">Source on GitHub</a>
     <a class="button" href="https://github.com/posix4e/uniml/blob/main/THREAT_MODEL.md">Threat model</a>
@@ -586,13 +586,15 @@ scripts/check-answer "$CHALLENGE" 120 "Explain in three sentences why the sky is
   --image .lake/build/efi/tdx/gpu-boot/BOOTX64.EFI \
   --quote-out answer.quote --verifier .lake/packages/silo-os/evm/demo/check-quote.mjs</pre>
     <div class="card" style="margin-top:18px">
-      <span class="when">Interactive Confidential OS · 'k' &amp; 'o'</span>
-      <h3>Browser terminal &amp; CLI shell</h3>
+      <span class="when">unimlOS Neural Desktop · 'k' &amp; 'o'</span>
+      <h3>Sandboxed GUI Apps, Neural Assistant &amp; Linux Terminal</h3>
       <p>Once the guest is running with Qwen3-4B or Qwen3-0.6B weights and tokenizer loaded, start the untrusted HTTP
         bridge (<code>scripts/os-server.py</code>, forwarding only <code>'k'</code>, <code>'e'</code>, <code>'o'</code>)
-        and open <a href="os.html"><code>os.html</code></a> for browser-side TDX + NVIDIA P-384 verification and
-        HPKE-sealed multi-turn commands, run <code>scripts/os-shell.py</code> in a terminal, or use
-        <code>scripts/launch-public-os.sh</code> to boot, load, and serve end-to-end in CC mode.</p>
+        and open <a href="os.html"><code>os.html</code></a> for the windowed <code>unimlOS</code> desktop: synthesize
+        interactive HTML5 apps inside locked <code>sandbox="allow-scripts"</code> iframes with
+        <code>window.unimlOS.ask()</code> syscalls, talk to the Neural Assistant, or run a multi-turn Linux shell with
+        per-turn browser-side TDX + NVIDIA P-384 + HPKE verification. You can also run <code>scripts/os-shell.py</code>
+        in a terminal, or <code>scripts/launch-public-os.sh</code> to boot, load, and serve end-to-end in CC mode.</p>
     </div>
   </section>
 

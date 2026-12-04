@@ -3,14 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>uniml-os: Confidential LLM OS in Intel TDX + NVIDIA H100 CC</title>
-<meta name="description" content="Interactive Confidential LLM OS terminal verified in your browser against an Intel TDX quote and NVIDIA H100 P-384 SPDM attestation, sealed end-to-end with HPKE.">
+<title>unimlOS: Confidential Neural Desktop in Intel TDX + NVIDIA H100 CC</title>
+<meta name="description" content="Windowed Confidential Neural Desktop OS running inside an Intel TDX trust domain and NVIDIA H100 in confidential mode, verified in your browser with HPKE sealing.">
 <style>
   :root {
     --paper: #f6f4ef; --card: #fffdf9; --ink: #1b1d1c; --soft: #5d635f; --line: #dcd8cd;
     --accent: #0f6b52; --accent-ink: #ffffff; --good-bg: #e2f1ea; --warn: #8a6100; --warn-bg: #f7ecd0;
-    --bad: #a3271c; --bad-bg: #f8e1dc; --code: #f0ede5; --term-bg: #151918; --term-ink: #e8ece8;
-    --term-soft: #93a098; --term-line: #28302d; --term-accent: #43c59e;
+    --bad: #a3271c; --bad-bg: #f8e1dc; --code: #f0ede5; --canvas-dot: rgba(27,29,28,0.09);
+    --win-shadow: 0 12px 32px rgba(20, 24, 22, 0.12);
+    --term-bg: #151918; --term-ink: #e8ece8; --term-soft: #93a098; --term-line: #28302d; --term-accent: #43c59e;
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
     --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
@@ -18,245 +19,346 @@
     :root {
       --paper: #121514; --card: #1a1e1c; --ink: #e9ebe7; --soft: #9aa39d; --line: #2c3330;
       --accent: #43c59e; --accent-ink: #06231a; --good-bg: #12322a; --warn: #e6bd5a; --warn-bg: #33290f;
-      --bad: #ff9d8f; --bad-bg: #3a1713; --code: #0e1110; --term-bg: #0c0f0e; --term-ink: #e9ebe7;
-      --term-soft: #8e9992; --term-line: #242b28; --term-accent: #43c59e;
+      --bad: #ff9d8f; --bad-bg: #3a1713; --code: #0e1110; --canvas-dot: rgba(233,235,231,0.08);
+      --win-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+      --term-bg: #0c0f0e; --term-ink: #e9ebe7; --term-soft: #8e9992; --term-line: #242b28; --term-accent: #43c59e;
     }
   }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans); }
-  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 72px; }
-  a { color: var(--accent); }
-  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
-         font-size: 0.88rem; color: var(--soft); }
-  .top .name { font: 600 1rem var(--mono); color: var(--ink); text-decoration: none; }
-  .top nav a { margin-left: 16px; text-decoration: none; }
-  .top nav a:first-child { margin-left: 0; }
-  h1 { font-size: clamp(1.75rem, 4.5vw, 2.5rem); line-height: 1.08; letter-spacing: -0.03em; margin: 28px 0 12px; }
-  h2 { font-size: 1.15rem; letter-spacing: -0.01em; margin: 0 0 8px; }
-  p { margin: 0 0 12px; }
-  .lede { font-size: 1.04rem; color: var(--soft); max-width: 72ch; }
-  .lede strong { color: var(--ink); font-weight: 600; }
-  .eyebrow { font: 600 0.72rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase;
-             color: var(--accent); margin-bottom: 8px; }
-  code { font: 0.85em var(--mono); background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
-
-  .verdict { border-radius: 12px; padding: 13px 16px; margin-top: 18px; font-weight: 600;
-             background: var(--warn-bg); color: var(--warn); border: 1px solid var(--line); }
-  .verdict.good { background: var(--good-bg); color: var(--accent); }
-  .verdict.bad { background: var(--bad-bg); color: var(--bad); }
-  .verdict small { display: block; font-weight: 400; margin-top: 4px; color: inherit; opacity: 0.92; }
-
-  .controls { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
-              padding: 14px 16px; margin-top: 16px; }
-  .ctrl-row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; }
-  .field { display: flex; flex-direction: column; gap: 4px; }
-  .field.grow { flex: 1 1 240px; }
-  .field label { font-size: 0.8rem; font-weight: 600; color: var(--soft); }
-  input[type="text"], select, textarea {
-    background: var(--code); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
-    padding: 8px 10px; font: 0.84rem/1.4 var(--mono);
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--paper); color: var(--ink); font: 14px/1.45 var(--sans);
+    display: flex; flex-direction: column; overflow: hidden;
   }
+  a { color: var(--accent); }
+  code { font: 0.86em var(--mono); background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
   button {
-    font: 600 0.9rem var(--sans); color: var(--accent-ink); background: var(--accent);
-    border: 1px solid var(--accent); border-radius: 8px; padding: 9px 15px; cursor: pointer;
+    font: 600 0.84rem var(--sans); color: var(--accent-ink); background: var(--accent);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+    transition: opacity 0.12s ease, border-color 0.12s ease;
   }
   button.secondary { background: var(--card); color: var(--ink); border-color: var(--line); }
-  button:disabled { opacity: 0.48; cursor: default; }
-  .toggle-line { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.86rem; color: var(--soft); }
-  .toggle-line input { accent-color: var(--accent); }
-  details.pins { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 0.86rem; }
-  details.pins summary { cursor: pointer; font-weight: 600; color: var(--soft); }
-  .pin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 12px; margin-top: 10px; }
-
-  .workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; margin-top: 18px;
-               align-items: start; }
-  @media (max-width: 960px) { .workspace { grid-template-columns: 1fr; } }
-
-  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
-                padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  .badges { display: flex; flex-wrap: wrap; gap: 6px; font: 600 0.74rem/1 var(--mono); }
-  .badge { padding: 4px 8px; border-radius: 999px; background: var(--code); color: var(--soft); border: 1px solid var(--line); }
-  .badge.ok { background: var(--good-bg); color: var(--accent); border-color: transparent; }
-  .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
-  .badge.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
-
-  .term { background: var(--term-bg); color: var(--term-ink); font: 0.84rem/1.55 var(--mono); }
-  .term-log { min-height: 360px; max-height: 540px; overflow-y: auto; padding: 14px 16px; }
-  .entry { margin-bottom: 14px; }
-  .entry:last-child { margin-bottom: 0; }
-  .entry .cmd { color: var(--term-accent); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .entry .out { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
-  .entry .meta { margin-top: 5px; font-size: 0.74rem; color: var(--term-soft); }
-  .entry.sys .out { color: var(--term-soft); }
-  .entry.err .out { color: #ff9d8f; }
-
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--term-line);
-           background: var(--term-bg); }
-  .chip { font: 500 0.76rem var(--mono); padding: 4px 9px; border-radius: 6px; cursor: pointer;
-          background: transparent; color: var(--term-soft); border: 1px solid var(--term-line); }
-  .chip:hover:not(:disabled) { color: var(--term-ink); border-color: var(--term-accent); }
-
-  .term-input { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--term-line);
-                background: var(--term-bg); }
-  .term-prompt { color: var(--term-accent); font: 600 0.84rem var(--mono); white-space: nowrap; }
-  .term-input textarea {
-    flex: 1; resize: none; min-height: 36px; max-height: 110px; background: transparent; color: var(--term-ink);
-    border: 1px solid var(--term-line); padding: 7px 10px; font: 0.84rem/1.4 var(--mono);
+  button.ghost { background: transparent; color: var(--soft); border-color: transparent; padding: 4px 8px; }
+  button.ghost:hover:not(:disabled) { color: var(--ink); background: var(--code); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  input[type="text"], select, textarea {
+    background: var(--code); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; font: 0.82rem/1.4 var(--mono);
   }
 
-  .facts { border-top: 1px solid var(--line); }
-  .facts div { display: grid; grid-template-columns: minmax(96px, 130px) 1fr; gap: 4px 12px; padding: 8px 16px;
-               border-top: 1px solid var(--line); font-size: 0.86rem; }
+  /* Top OS Bar */
+  .os-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 14px; background: var(--card); border-bottom: 1px solid var(--line); z-index: 40;
+  }
+  .os-left, .os-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 8px; font: 700 1rem var(--mono); color: var(--ink); text-decoration: none; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); display: inline-block; }
+  .dot.ok { background: var(--accent); }
+  .dot.bad { background: var(--bad); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    font: 600 0.74rem/1.2 var(--mono); background: var(--code); color: var(--soft); border: 1px solid var(--line);
+  }
+  .pill.ok { background: var(--good-bg); color: var(--accent); border-color: transparent; }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
+  .pill.click { cursor: pointer; }
+  .pill.click:hover { filter: brightness(0.96); }
+
+  .kv-meter { display: inline-flex; align-items: center; gap: 6px; }
+  .kv-track { width: 54px; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .kv-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.2s ease; }
+
+  /* Universal Spotlight Bar */
+  .spotlight {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 14px; background: var(--card); border-bottom: 1px solid var(--line); z-index: 35;
+  }
+  .spotlight input[type="text"] { flex: 1 1 280px; min-width: 180px; font-family: var(--sans); font-size: 0.9rem; padding: 7px 12px; }
+  .kv-toggle {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--soft);
+    padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--code); cursor: pointer;
+  }
+  .kv-toggle input { margin: 0; accent-color: var(--accent); }
+  .stage-pill { font: 500 0.74rem var(--mono); color: var(--soft); margin-left: auto; }
+  .stage-pill.active { color: var(--accent); font-weight: 600; }
+
+  /* Desktop Canvas */
+  .desktop {
+    position: relative; flex: 1 1 auto; overflow: hidden;
+    background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .empty-state {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 20px; pointer-events: none;
+  }
+  .empty-card {
+    max-width: 560px; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 20px 22px; box-shadow: var(--win-shadow); pointer-events: auto;
+  }
+  .empty-card h1 { font-size: 1.35rem; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .empty-card p { margin: 0 0 12px; color: var(--soft); }
+
+  /* Floating OS Windows */
+  .win {
+    position: absolute; display: flex; flex-direction: column;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--win-shadow); overflow: hidden; min-width: 300px; min-height: 220px;
+  }
+  .win.focused { border-color: var(--accent); }
+  .win.maximized { left: 8px !important; top: 8px !important; width: calc(100% - 16px) !important; height: calc(100% - 16px) !important; }
+  .win.minimized { display: none; }
+  .win-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; background: var(--paper); border-bottom: 1px solid var(--line);
+    cursor: grab; user-select: none; touch-action: none;
+  }
+  .win-title:active { cursor: grabbing; }
+  .win-title-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .win-title-text { font: 600 0.82rem var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .win-title-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .win-ctl {
+    width: 24px; height: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    font: 600 0.8rem var(--mono); background: transparent; color: var(--soft); border: 1px solid transparent; border-radius: 6px;
+  }
+  .win-ctl:hover { background: var(--code); color: var(--ink); border-color: var(--line); }
+  .win-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; position: relative; background: var(--card); }
+  .win-frame { flex: 1 1 auto; width: 100%; height: 100%; border: 0; background: #ffffff; }
+  .win-source { flex: 1 1 auto; margin: 0; padding: 12px; overflow: auto; background: var(--code); font: 0.78rem/1.45 var(--mono); }
+  .win-refine {
+    display: flex; gap: 6px; padding: 7px 10px; border-top: 1px solid var(--line); background: var(--paper);
+  }
+  .win-refine input { flex: 1; font-family: var(--sans); }
+  .win-resize {
+    position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; z-index: 5;
+    background: linear-gradient(135deg, transparent 50%, var(--line) 50%, var(--line) 65%, transparent 65%, transparent 78%, var(--soft) 78%);
+  }
+
+  /* Built-in window interiors */
+  .scroll-pad { flex: 1 1 auto; overflow-y: auto; padding: 12px 14px; }
+  .studio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; }
+  .preset-card {
+    text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); cursor: pointer; display: flex; flex-direction: column; gap: 4px;
+  }
+  .preset-card:hover:not(:disabled) { border-color: var(--accent); }
+  .preset-card b { font-size: 0.84rem; }
+  .preset-card span { font-size: 0.76rem; color: var(--soft); font-weight: 400; }
+
+  .chat-msg { margin-bottom: 10px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); }
+  .chat-msg.user { border-left: 3px solid var(--accent); }
+  .chat-msg .who { font: 600 0.72rem var(--mono); color: var(--accent); text-transform: uppercase; margin-bottom: 4px; }
+  .chat-msg .txt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.86rem; }
+  .chat-msg .meta { font: 0.72rem var(--mono); color: var(--soft); margin-top: 5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  .term-wrap { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; background: var(--term-bg); color: var(--term-ink); font: 0.81rem/1.5 var(--mono); }
+  .term-log { flex: 1 1 auto; overflow-y: auto; padding: 12px; }
+  .term-entry { margin-bottom: 10px; }
+  .term-entry .cmd { color: var(--term-accent); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .term-entry .out { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+  .term-entry .meta { font-size: 0.7rem; color: var(--term-soft); margin-top: 3px; }
+  .term-entry.sys .out { color: var(--term-soft); }
+  .term-entry.err .out { color: #ff9d8f; }
+  .term-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 7px 10px; border-top: 1px solid var(--term-line); }
+  .chip {
+    font: 500 0.73rem var(--mono); padding: 3px 8px; border-radius: 6px;
+    background: transparent; color: var(--term-soft); border: 1px solid var(--term-line);
+  }
+  .chip:hover:not(:disabled) { color: var(--term-ink); border-color: var(--term-accent); }
+  .term-input { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--term-line); }
+  .term-input textarea {
+    flex: 1; min-height: 30px; max-height: 84px; resize: none; background: transparent;
+    color: var(--term-ink); border: 1px solid var(--term-line); font: 0.81rem/1.4 var(--mono);
+  }
+
+  /* Bottom Suggested Apps Bar + App Dock */
+  .bottom-bars { background: var(--card); border-top: 1px solid var(--line); z-index: 40; }
+  .suggest-bar {
+    display: flex; align-items: center; gap: 7px; padding: 7px 14px;
+    border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap;
+  }
+  .suggest-label { font: 600 0.72rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); margin-right: 4px; }
+  .suggest-pill {
+    font: 500 0.78rem var(--sans); padding: 4px 10px; border-radius: 999px;
+    background: var(--paper); color: var(--ink); border: 1px solid var(--line); cursor: pointer; flex-shrink: 0;
+  }
+  .suggest-pill:hover { border-color: var(--accent); color: var(--accent); }
+  .dock {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 7px 14px;
+  }
+  .dock-apps, .dock-minimized { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .dock-btn {
+    font: 600 0.78rem var(--sans); padding: 5px 10px; border-radius: 8px;
+    background: var(--code); color: var(--ink); border: 1px solid var(--line);
+  }
+  .dock-btn:hover { border-color: var(--accent); }
+  .dock-min-btn {
+    font: 500 0.75rem var(--mono); padding: 4px 9px; border-radius: 6px;
+    background: var(--good-bg); color: var(--accent); border: 1px solid transparent;
+  }
+
+  /* Slide-over Attestation & Wire Inspector Drawer */
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 90; display: none;
+  }
+  .drawer-backdrop.open { display: block; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 96vw);
+    background: var(--card); border-left: 1px solid var(--line); z-index: 100;
+    display: flex; flex-direction: column; transform: translateX(100%); transition: transform 0.18s ease;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.25);
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+  }
+  .drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px; }
+  .section-title { font: 600 0.72rem var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); margin: 14px 0 6px; }
+  .section-title:first-child { margin-top: 0; }
+  .facts { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--paper); }
+  .facts div { display: grid; grid-template-columns: 112px 1fr; gap: 4px 10px; padding: 7px 12px; border-top: 1px solid var(--line); font-size: 0.8rem; }
   .facts div:first-child { border-top: 0; }
-  .facts b { color: var(--soft); font-weight: 600; }
-  .facts code { background: none; padding: 0; font-size: 0.79rem; }
-
-  .rows { border-top: 1px solid var(--line); }
-  .row { display: grid; grid-template-columns: 54px 1fr; gap: 2px 10px; padding: 9px 16px; border-top: 1px solid var(--line); }
+  .facts b { color: var(--soft); }
+  .facts code { background: none; padding: 0; font-size: 0.75rem; }
+  .rows { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--paper); }
+  .row { display: grid; grid-template-columns: 50px 1fr; gap: 2px 8px; padding: 7px 12px; border-top: 1px solid var(--line); }
   .row:first-child { border-top: 0; }
-  .row .mark { font: 600 0.73rem/1.8 var(--mono); color: var(--accent); }
+  .row .mark { font: 600 0.71rem/1.7 var(--mono); color: var(--accent); }
   .row.fails .mark { color: var(--bad); }
-  .row b { font-size: 0.87rem; display: block; }
-  .row span { color: var(--soft); font-size: 0.8rem; display: block; overflow-wrap: anywhere; }
-
-  .wire { padding: 10px 16px; border-top: 1px solid var(--line); font-size: 0.82rem; color: var(--soft); }
-  .wire pre { margin: 8px 0 0; padding: 10px 12px; background: var(--code); border-radius: 8px;
-              overflow-x: auto; font: 0.76rem/1.45 var(--mono); color: var(--ink); }
-
-  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--soft); font-size: 0.85rem; }
-  @media (max-width: 560px) {
-    .facts div, .row { grid-template-columns: 1fr; }
+  .row b { font-size: 0.81rem; display: block; }
+  .row span { font-size: 0.76rem; color: var(--soft); display: block; overflow-wrap: anywhere; }
+  .pin-grid { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 8px; }
+  .pin-grid label { font-size: 0.76rem; color: var(--soft); display: block; margin-bottom: 3px; font-weight: 600; }
+  .pin-grid input { width: 100%; }
+  .wire-pre {
+    margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--code);
+    font: 0.74rem/1.45 var(--mono); overflow-x: auto; white-space: pre-wrap;
   }
 </style>
 </head>
 <body>
-<main>
-  <div class="top">
-    <a class="name" href="./">uniml</a>
-    <nav>
-      <a href="./">Overview</a>
-      <a href="os.html">OS Terminal</a>
-      <a href="https://github.com/posix4e/uniml">GitHub</a>
-    </nav>
-  </div>
-
-  <h1>Confidential LLM OS</h1>
-  <p class="lede">Every command you type is <strong>HPKE-sealed in your browser</strong> to an ephemeral X25519 key
-    attested by an <strong>Intel TDX quote</strong> and an <strong>NVIDIA H100 P-384 SPDM chain</strong>. The
-    host HTTP relay forwards only opaque sealed frames (<code>'k'</code> and <code>'o'</code>) and never sees
-    prompts, replies, or keys.</p>
-
-  <div class="verdict" id="verdict">
-    Not yet attested.
-    <small>Click “Connect &amp; Verify ('k')” to fetch and verify the guest's TDX quote and H100 CC evidence.</small>
-  </div>
-
-  <div class="controls">
-    <div class="ctrl-row">
-      <div class="field grow">
-        <label for="relay">Untrusted HTTP relay</label>
-        <input type="text" id="relay" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="maxNew">Max tokens / turn</label>
-        <select id="maxNew">
-          <option value="64">64</option>
-          <option value="128">128</option>
-          <option value="256" selected>256</option>
-          <option value="512">512</option>
-        </select>
-      </div>
-      <button id="connect">Connect &amp; Verify ('k')</button>
-      <button id="resetBtn" class="secondary" disabled>New session</button>
+  <header class="os-bar">
+    <div class="os-left">
+      <a class="brand" href="os.html"><span class="dot" id="statusDot"></span>unimlOS</a>
+      <button id="connect">Connect &amp; Attest ('k')</button>
+      <span class="pill" id="modelBadge">no model</span>
+      <span class="pill kv-meter" id="kvPill">
+        <span id="kvText">KV 0 / 8192</span>
+        <span class="kv-track"><span class="kv-fill" id="kvFill"></span></span>
+      </span>
     </div>
+    <div class="os-right">
+      <button type="button" class="pill click" id="trustPill" title="Open Attestation & Wire Inspector">unattested · inspect</button>
+      <a href="index.html" class="pill" style="text-decoration:none">Overview</a>
+    </div>
+  </header>
 
-    <label class="toggle-line">
-      <input type="checkbox" id="allowOrdinary">
-      <span>Allow ordinary GPU mode (<code>mode = 0</code>, local dev only — card vouches for nothing)</span>
+  <section class="spotlight">
+    <input type="text" id="spotInput" placeholder="What should unimlOS build or run?" spellcheck="false">
+    <select id="spotMode" title="Execution mode">
+      <option value="1" selected>App Window (osMode=1)</option>
+      <option value="2">Neural Assistant (osMode=2)</option>
+      <option value="0">Linux Terminal (osMode=0)</option>
+    </select>
+    <select id="spotMaxNew" title="Max generated tokens">
+      <option value="256">256 tok</option>
+      <option value="512">512 tok</option>
+      <option value="1024" selected>1024 tok</option>
+      <option value="1536">1536 tok</option>
+    </select>
+    <label class="kv-toggle" title="Start a fresh 8K KV session vs continue current context">
+      <input type="checkbox" id="spotFreshKv" checked>
+      <span>Fresh KV</span>
     </label>
+    <button id="spotRun">Run</button>
+    <span class="stage-pill" id="stagePill">Idle</span>
+  </section>
 
-    <details class="pins">
-      <summary>Optional artifact pinning (RTMR1, weights, tokenizer, GSP .fwimage)</summary>
-      <div class="pin-grid">
-        <div class="field"><label for="pinRtmr1">Expected RTMR1 (hex)</label><input type="text" id="pinRtmr1" placeholder="optional 96-hex" spellcheck="false"></div>
-        <div class="field"><label for="pinWeights">Expected weights SHA-256</label><input type="text" id="pinWeights" placeholder="optional 64-hex" spellcheck="false"></div>
-        <div class="field"><label for="pinTokens">Expected tokenizer SHA-256</label><input type="text" id="pinTokens" placeholder="optional 64-hex" spellcheck="false"></div>
-        <div class="field"><label for="pinFirmware">Expected GSP .fwimage SHA-256</label><input type="text" id="pinFirmware" placeholder="optional 64-hex" spellcheck="false"></div>
-      </div>
-      <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap">
-        <button type="button" id="fillQwen4B" class="secondary">Fill Qwen3-4B + GSP 570.144</button>
-        <button type="button" id="fillQwen06" class="secondary">Fill Qwen3-0.6B + GSP 570.144</button>
-        <button type="button" id="clearPins" class="secondary">Clear pins</button>
-      </div>
-    </details>
-  </div>
-
-  <div class="workspace">
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">Sealed Shell ('o')</div>
-          <h2 style="margin:0">Interactive Terminal</h2>
-        </div>
-        <div class="badges">
-          <span class="badge" id="modelBadge">no model</span>
-          <span class="badge" id="kvBadge">KV 0 / 4096</span>
-          <span class="badge" id="modeBadge">unattested</span>
-          <span class="badge" id="turnBadge">new session</span>
+  <main class="desktop" id="desktop">
+    <div class="empty-state" id="emptyState">
+      <div class="empty-card">
+        <h1>Confidential Neural Desktop</h1>
+        <p>Every prompt, generated HTML5 app, and Linux shell turn is <strong>HPKE-sealed in your browser</strong>
+          and verified locally against an <strong>Intel TDX quote</strong> and <strong>NVIDIA H100 P-384 SPDM
+          attestation</strong>. Generated apps run inside locked <code>sandbox="allow-scripts"</code> iframes with
+          <code>window.unimlOS.ask()</code> syscalls.</p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap">
+          <button type="button" id="emptyConnect">Connect &amp; Attest ('k')</button>
+          <button type="button" id="emptyNotes" class="secondary">Open AI Notes</button>
+          <button type="button" id="emptyTerm" class="secondary">Open Linux Terminal</button>
         </div>
       </div>
+    </div>
+  </main>
 
-      <div class="term">
-        <div class="term-log" id="termLog">
-          <div class="entry sys">
-            <div class="out">Ready. Attest the guest with 'k' first; nothing leaves the browser unsealed.</div>
-          </div>
-        </div>
-        <div class="chips" id="chips">
-          <button type="button" class="chip" data-cmd="uname -a" disabled>uname -a</button>
-          <button type="button" class="chip" data-cmd="ls -la /" disabled>ls -la /</button>
-          <button type="button" class="chip" data-cmd="cat /etc/os-release" disabled>cat /etc/os-release</button>
-          <button type="button" class="chip" data-cmd="free -h" disabled>free -h</button>
-          <button type="button" class="chip" data-cmd='python3 -c "print(2**32)"' disabled>python3 -c "print(2**32)"</button>
-        </div>
-        <div class="term-input">
-          <span class="term-prompt">user@uniml:~$</span>
-          <textarea id="cmdInput" rows="1" placeholder="Attest guest first…" disabled spellcheck="false"></textarea>
-          <button id="sendBtn" disabled>Send ('o')</button>
-        </div>
+  <footer class="bottom-bars">
+    <div class="suggest-bar" id="suggestBar">
+      <span class="suggest-label">Suggested apps</span>
+      <div id="suggestPills" style="display:inline-flex; gap:7px; align-items:center"></div>
+      <button type="button" class="secondary" id="shuffleBtn" style="padding:4px 10px; font-size:0.76rem; flex-shrink:0">Shuffle ideas</button>
+    </div>
+    <div class="dock">
+      <div class="dock-apps">
+        <button type="button" class="dock-btn" id="dockStudio">App Studio</button>
+        <button type="button" class="dock-btn" id="dockNotes">AI Notes &amp; Writer</button>
+        <button type="button" class="dock-btn" id="dockAssistant">Neural Assistant</button>
+        <button type="button" class="dock-btn" id="dockTerminal">Linux Terminal</button>
+        <button type="button" class="dock-btn" id="dockTelemetry">Trust &amp; Telemetry</button>
       </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <div class="eyebrow">Browser Crypto Check</div>
-          <h2 style="margin:0">Live Attestation Inspector</h2>
-        </div>
-        <span class="badge" id="inspectBadge">waiting</span>
-      </div>
-
-      <div class="facts" id="facts">
-        <div><b>Status</b><span>No attestation checked yet.</span></div>
-      </div>
-
-      <div class="rows" id="steps" hidden></div>
-
-      <details class="wire" id="wireBox" hidden>
-        <summary>Last wire exchange (opaque bytes seen by relay)</summary>
-        <pre id="wirePre"></pre>
-      </details>
-    </section>
-  </div>
-
-  <footer>
-    Runs offline in your browser with <a href="verify.js">verify.js</a>, <a href="seal.js">seal.js</a>, and
-    <a href="os.js">os.js</a> using WebCrypto (<code>crypto.subtle</code>) and pure-JS ChaCha20-Poly1305.
-    Zero external scripts, styles, or fonts.
+      <div class="dock-minimized" id="dockMin"></div>
+    </div>
   </footer>
-</main>
+
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="drawer" aria-label="Attestation and Wire Inspector">
+    <div class="drawer-head">
+      <div>
+        <div style="font:600 0.72rem var(--mono); color:var(--accent); text-transform:uppercase">Browser Crypto Check</div>
+        <strong id="inspectorTitle">Attestation &amp; Wire Inspector</strong>
+      </div>
+      <button type="button" class="secondary" id="drawerClose">Close</button>
+    </div>
+    <div class="drawer-body">
+      <div class="section-title">Connection &amp; Pinning</div>
+      <div class="pin-grid">
+        <div>
+          <label for="relay">Untrusted HTTP relay</label>
+          <input type="text" id="relay" spellcheck="false">
+        </div>
+        <label style="display:flex; align-items:center; gap:7px; font-size:0.8rem; color:var(--soft); cursor:pointer">
+          <input type="checkbox" id="allowOrdinary">
+          <span>Allow ordinary GPU mode (<code>mode = 0</code>, local dev only)</span>
+        </label>
+        <div><label for="pinRtmr1">Expected RTMR1 (hex)</label><input type="text" id="pinRtmr1" placeholder="optional 96-hex" spellcheck="false"></div>
+        <div><label for="pinWeights">Expected weights SHA-256</label><input type="text" id="pinWeights" placeholder="optional 64-hex" spellcheck="false"></div>
+        <div><label for="pinTokens">Expected tokenizer SHA-256</label><input type="text" id="pinTokens" placeholder="optional 64-hex" spellcheck="false"></div>
+        <div><label for="pinFirmware">Expected GSP .fwimage SHA-256</label><input type="text" id="pinFirmware" placeholder="optional 64-hex" spellcheck="false"></div>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px">
+        <button type="button" class="secondary" id="fillQwen4B">Pin Qwen3-4B</button>
+        <button type="button" class="secondary" id="fillQwen06">Pin Qwen3-0.6B</button>
+        <button type="button" class="secondary" id="clearPins">Clear</button>
+      </div>
+
+      <div class="section-title">Attested Facts</div>
+      <div class="facts" id="inspectFacts">
+        <div><b>Status</b><span>Not attested yet.</span></div>
+      </div>
+
+      <div class="section-title">Verification Steps</div>
+      <div class="rows" id="inspectSteps">
+        <div class="row"><div class="mark">wait</div><div><b>Connect to run checks</b><span>7-step Intel TDX + NVIDIA H100 P-384 + HPKE</span></div></div>
+      </div>
+
+      <div class="section-title">Wire Transparency</div>
+      <pre class="wire-pre" id="inspectWire">No frames exchanged yet.</pre>
+    </div>
+  </aside>
 
 <script src="verify.js"></script>
 <script src="seal.js"></script>
@@ -277,6 +379,8 @@
     verifyKeyResponse,
     verifyAnswerResponse,
     buildOsRequest,
+    extractHtmlApp,
+    buildSandboxedAppDoc,
     relayInfo,
     fetchKey,
     sendSealedFrame,
@@ -287,69 +391,209 @@
     : "http://127.0.0.1:8080";
   el("relay").value = defaultRelay;
 
+  // ---- Suggested app catalog & shuffle pool
+  const PRIMARY_SUGGESTIONS = [
+    { label: "Retro Snake", prompt: "Build a playable Retro Snake arcade game with arrow keys, score, high score, speed levels, and pause/restart." },
+    { label: "Polyphonic Synth", prompt: "Build an interactive polyphonic WebAudio synthesizer with piano keyboard, waveform selector, filter cutoff, ADSR sliders, and live waveform canvas." },
+    { label: "Compound Interest + Chart", prompt: "Build a compound interest calculator with principal, monthly contribution, rate, years sliders, summary KPIs, and an interactive SVG growth chart." },
+    { label: "Pixel Paint", prompt: "Build a 16x16 pixel art paint studio with color palette, brush, eraser, fill bucket, grid toggle, and PNG data-URL preview/export." },
+    { label: "Pomodoro + Chimes", prompt: "Build a Pomodoro focus timer with 25/5/15 presets, circular SVG progress ring, session counter, task list, and WebAudio gentle completion chimes." },
+    { label: "3D Wireframe Cube", prompt: "Build an interactive 3D wireframe polyhedron viewer on HTML5 Canvas with mouse drag rotation, auto-spin, FOV slider, and shape switcher (cube, octahedron, torus)." },
+    { label: "Kanban Board", prompt: "Build a Kanban task board with To Do, In Progress, Done columns, add/delete/move cards, priority tags, and live column counts." },
+    { label: "Unit Converter", prompt: "Build an instant scientific unit converter covering length, mass, temperature, speed, data storage, and time with live multi-unit readout." },
+  ];
+  const EXTRA_SUGGESTIONS = [
+    { label: "Game of Life", prompt: "Build an interactive Conway's Game of Life simulator on Canvas with play/pause, step, clear, random seed, glider presets, and generation counter." },
+    { label: "Drum Machine", prompt: "Build a 16-step WebAudio drum machine sequencer with kick, snare, hi-hat, clap tracks, BPM slider, and play/stop controls." },
+    { label: "Boids Swarm", prompt: "Build an interactive Canvas boids flocking simulation with sliders for separation, alignment, cohesion, count, and mouse attractor/repeller." },
+    { label: "Fourier Spirograph", prompt: "Build an animated Fourier epicycle / spirograph drawing studio on Canvas with adjustable radii, speeds, trail colors, and clear button." },
+    { label: "Markdown Pad", prompt: "Build a live split-pane Markdown editor and previewer with headings, lists, code blocks, word count, and sample templates." },
+    { label: "Scientific Calc", prompt: "Build an interactive scientific calculator with trig, log, powers, memory buttons, keyboard support, and clickable calculation history." },
+    { label: "Regex Tester", prompt: "Build an interactive regular expression tester with pattern, flags, test text, highlighted match spans, and capture group table." },
+    { label: "Falling Sand", prompt: "Build an interactive falling sand physics toy on Canvas with sand, water, stone, and erase brushes plus particle count." },
+  ];
+  const ALL_SUGGESTIONS = [...PRIMARY_SUGGESTIONS, ...EXTRA_SUGGESTIONS];
+  let suggestOffset = 0;
+
+  // Built-in local sandboxed app wired to window.unimlOS.ask()
+  const BUILTIN_NOTES_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, sans-serif; background: #fffdf9; color: #1b1d1c; padding: 14px; display: flex; flex-direction: column; height: 100vh; gap: 10px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1a1e1c; color: #e9ebe7; }
+    textarea, input, pre { background: #0e1110 !important; color: #e9ebe7 !important; border-color: #2c3330 !important; }
+    button.sec { background: #121514 !important; color: #e9ebe7 !important; border-color: #2c3330 !important; }
+  }
+  .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  button { font: 600 12px system-ui, sans-serif; padding: 6px 11px; border-radius: 7px; border: 1px solid #0f6b52; background: #0f6b52; color: #fff; cursor: pointer; }
+  button.sec { background: #f6f4ef; color: #1b1d1c; border-color: #dcd8cd; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: 1; min-height: 0; }
+  @media (max-width: 580px) { .split { grid-template-columns: 1fr; } }
+  .pane { display: flex; flex-direction: column; gap: 5px; min-height: 0; }
+  .pane label { font: 600 11px ui-monospace, monospace; text-transform: uppercase; color: #5d635f; }
+  textarea, pre { flex: 1; margin: 0; padding: 10px; border-radius: 8px; border: 1px solid #dcd8cd; background: #f0ede5; font: 13px/1.5 ui-monospace, monospace; resize: none; overflow: auto; white-space: pre-wrap; }
+  .status { font: 11px ui-monospace, monospace; color: #5d635f; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <button id="bRewrite">Rewrite</button>
+    <button id="bSummarize">Summarize</button>
+    <button id="bBrainstorm">Brainstorm</button>
+    <button id="bTasks">Extract Tasks</button>
+    <input id="custom" type="text" placeholder="Custom instruction…" style="flex:1;min-width:140px;padding:6px 9px;border-radius:7px;border:1px solid #dcd8cd;background:#f0ede5;font:12px system-ui">
+    <button id="bAsk" class="sec">Ask unimlOS</button>
+  </div>
+  <div class="split">
+    <div class="pane">
+      <label for="notes">Scratchpad</label>
+      <textarea id="notes" placeholder="Write notes, draft text, or meeting bullets here…">Ship verified confidential inference on H100 CC with 8K KV cache, sandboxed GUI apps, and zero plaintext on the relay.</textarea>
+    </div>
+    <div class="pane">
+      <label>Attested Output (via window.unimlOS.ask)</label>
+      <pre id="out">Click Rewrite, Summarize, Brainstorm, or Extract Tasks to run an HPKE-sealed syscall.</pre>
+    </div>
+  </div>
+  <div class="status" id="st">Ready — sandboxed iframe calling window.unimlOS.ask()</div>
+<script>
+  const notes = document.getElementById("notes");
+  const out = document.getElementById("out");
+  const st = document.getElementById("st");
+  const custom = document.getElementById("custom");
+  const [bRewrite, bSummarize, bBrainstorm, bTasks, bAsk] =
+    ["bRewrite", "bSummarize", "bBrainstorm", "bTasks", "bAsk"].map((id) => document.getElementById(id));
+  const btns = [bRewrite, bSummarize, bBrainstorm, bTasks, bAsk];
+  async function runAction(instruction) {
+    const src = notes.value.trim();
+    const prompt = src ? instruction + "\\n\\nText:\\n" + src : instruction;
+    btns.forEach((b) => b.disabled = true);
+    st.textContent = "Calling window.unimlOS.ask() (HPKE + H100 CC)…";
+    try {
+      const res = await window.unimlOS.ask(prompt, { maxNew: 512, osMode: 2 });
+      out.textContent = res.text;
+      st.textContent = "Verified reply · " + (res.pace || "");
+    } catch (err) {
+      out.textContent = "Error: " + (err && err.message ? err.message : String(err));
+      st.textContent = "Syscall failed";
+    } finally {
+      btns.forEach((b) => b.disabled = false);
+    }
+  }
+  bRewrite.onclick = () => runAction("Rewrite the text below clearly and concisely:");
+  bSummarize.onclick = () => runAction("Summarize the key points in 3 concise bullet points:");
+  bBrainstorm.onclick = () => runAction("Brainstorm 5 concrete ideas or next steps based on:");
+  bTasks.onclick = () => runAction("Extract an actionable checklist of tasks from:");
+  bAsk.onclick = () => { if (custom.value.trim()) runAction(custom.value.trim()); };
+<\/script>
+</body>
+</html>`;
+
+  // ---- Desktop State & Guest Serialization Queue
   let sealPub = null;
   let attestedBaseline = null; // { weights, tokens, firmware, rtmr1 }
-  let resetNext = true;
-  let busy = false;
-  const history = [];
-  let histIdx = -1;
+  let lastKeySnapshot = null;
+  let lastTurnSnapshot = null;
+  let kvPos = 0;
+  let kvMost = 8192;
+  let activeModelName = "no model";
+  let activeMode = null;
+  let turnLog = [];
+  let topZ = 10;
+  let winSeq = 0;
+  let stageTimer = null;
+  let stageStartMs = 0;
+  let guestChain = Promise.resolve();
+  const windowsById = new Map();
 
-  function setVerdict(text, kind, small) {
-    const box = el("verdict");
-    box.className = "verdict" + (kind ? " " + kind : "");
-    box.textContent = text;
-    if (small) box.append(make("small", small));
+  function enqueueGuestTurn(taskFn) {
+    const run = guestChain.then(taskFn, taskFn);
+    guestChain = run.catch(() => {});
+    return run;
   }
 
-  function appendLog(kind, cmdText, outText, metaText) {
-    const log = el("termLog");
-    const entry = make("div", null, "entry " + kind);
-    if (cmdText != null) entry.append(make("div", "user@uniml:~$ " + cmdText, "cmd"));
-    if (outText != null) entry.append(make("div", outText, "out"));
-    if (metaText) entry.append(make("div", metaText, "meta"));
-    log.append(entry);
-    log.scrollTop = log.scrollHeight;
-  }
-
-  function setControlsEnabled(connected) {
-    el("resetBtn").disabled = !connected || busy;
-    el("cmdInput").disabled = !connected || busy;
-    el("sendBtn").disabled = !connected || busy;
-    for (const chip of el("chips").querySelectorAll(".chip")) {
-      chip.disabled = !connected || busy;
+  function setStage(label, active = false) {
+    const pill = el("stagePill");
+    if (stageTimer) {
+      clearInterval(stageTimer);
+      stageTimer = null;
     }
-    el("cmdInput").placeholder = connected
-      ? (resetNext ? "Enter first command (new OS session)…" : "Enter next command (KV continues)…")
-      : "Attest guest first…";
-    el("turnBadge").textContent = connected ? (resetNext ? "next: new session" : "next: continue") : "new session";
+    if (active) {
+      stageStartMs = performance.now();
+      pill.className = "stage-pill active";
+      const tick = () => {
+        const s = ((performance.now() - stageStartMs) / 1000).toFixed(1);
+        pill.textContent = `${label} · ${s}s`;
+      };
+      tick();
+      stageTimer = setInterval(tick, 100);
+    } else {
+      pill.className = "stage-pill";
+      pill.textContent = label;
+    }
   }
 
-  function getVerifyOpts() {
-    return {
+  function updateKv(pos, most) {
+    if (pos != null) kvPos = pos;
+    if (most != null) kvMost = most;
+    el("kvText").textContent = `KV ${kvPos} / ${kvMost}`;
+    const pct = kvMost > 0 ? Math.min(100, Math.round((kvPos / kvMost) * 100)) : 0;
+    el("kvFill").style.width = `${pct}%`;
+    el("kvPill").className = "pill kv-meter " + (kvPos > kvMost * 0.9 ? "warn" : sealPub ? "ok" : "");
+  }
+
+  function updateTrustHeader(state, label) {
+    const dot = el("statusDot");
+    const pill = el("trustPill");
+    dot.className = "dot" + (state ? " " + state : "");
+    pill.className = "pill click" + (state ? " " + state : "");
+    pill.textContent = label;
+  }
+
+  function getVerifyOpts(pinToBaseline = true) {
+    const opts = {
       allowOrdinary: el("allowOrdinary").checked,
       expectedRtmr1: el("pinRtmr1").value.trim() || null,
       expectedWeightsHash: el("pinWeights").value.trim() || null,
       expectedTokensHash: el("pinTokens").value.trim() || null,
       expectedFirmwareHash: el("pinFirmware").value.trim() || null,
     };
+    if (pinToBaseline && attestedBaseline) {
+      if (!opts.expectedWeightsHash) opts.expectedWeightsHash = attestedBaseline.weights;
+      if (!opts.expectedTokensHash) opts.expectedTokensHash = attestedBaseline.tokens;
+      if (!opts.expectedFirmwareHash) opts.expectedFirmwareHash = attestedBaseline.firmware;
+      if (!opts.expectedRtmr1 && attestedBaseline.rtmr1) opts.expectedRtmr1 = attestedBaseline.rtmr1;
+    }
+    return opts;
   }
 
-  function renderInspector({ kind, result, wireSummary }) {
-    const badge = el("inspectBadge");
-    badge.className = "badge " + (result.good ? (result.mode === 1 ? "ok" : "warn") : "bad");
-    badge.textContent = result.good ? `${kind} verified` : `${kind} FAILED`;
+  function openInspector(snapshot) {
+    const snap = snapshot || lastTurnSnapshot || lastKeySnapshot;
+    if (snap) renderInspector(snap);
+    el("drawerBackdrop").classList.add("open");
+    el("drawer").classList.add("open");
+  }
 
-    const facts = el("facts");
+  function closeInspector() {
+    el("drawerBackdrop").classList.remove("open");
+    el("drawer").classList.remove("open");
+  }
+
+  function renderInspector({ title, result, wireSummary }) {
+    el("inspectorTitle").textContent = title || "Attestation & Wire Inspector";
     const rows = [];
     const pushFact = (k, v) => {
       const d = make("div");
       d.append(make("b", k));
-      const span = make("span");
-      span.append(make("code", v || "—"));
-      d.append(span);
+      const sp = make("span");
+      sp.append(make("code", v || "—"));
+      d.append(sp);
       rows.push(d);
     };
-
     const h = result.hashes || {};
     const q = result.quoteFields || {};
     if (result.model) pushFact("Model", result.model.name);
@@ -365,10 +609,9 @@
       pushFact("H100 meas", `${result.gpu.numBlocks} blocks (${result.gpu.nonzeroBlocks} non-zero), SHA-384 ${result.gpu.signedSha384.slice(0, 24)}…`);
     }
     if (result.pace) pushFact("Pace", result.pace);
-    facts.replaceChildren(...rows);
+    el("inspectFacts").replaceChildren(...rows);
 
-    const stepsBox = el("steps");
-    stepsBox.replaceChildren(...result.steps.map((s) => {
+    el("inspectSteps").replaceChildren(...result.steps.map((s) => {
       const r = make("div", null, "row" + (s.ok ? "" : " fails"));
       r.append(make("div", s.ok ? "holds" : "FAILS", "mark"));
       const cell = make("div");
@@ -376,19 +619,741 @@
       r.append(cell);
       return r;
     }));
-    stepsBox.hidden = false;
-
-    el("wirePre").textContent = wireSummary;
-    el("wireBox").hidden = false;
+    el("inspectWire").textContent = wireSummary || "";
   }
+
+  function tokPerSecFromPace(pace) {
+    const matches = [...String(pace || "").matchAll(/(\d+)\s+tokens\s+a\s+second/g)];
+    if (!matches.length) return null;
+    return `${matches[matches.length - 1][1]} tok/s`;
+  }
+
+  function formatWindowBadge(res) {
+    const tdx = "TDX ✓";
+    const gpu = res.mode === 1 ? "H100 CC ✓" : "mode=0";
+    const tps = tokPerSecFromPace(res.pace);
+    return tps ? `${tdx} · ${gpu} · ${tps}` : `${tdx} · ${gpu}`;
+  }
+
+  // ---- Core Guest Operations ('k' and 'o')
+  async function connectAndAttest() {
+    el("connect").disabled = true;
+    el("emptyConnect").disabled = true;
+    setStage("Attesting 'k' (TDX + H100 P-384)", true);
+    try {
+      const relay = el("relay").value.trim();
+      const { raw, challenge } = await fetchKey(relay);
+      const res = await verifyKeyResponse(raw, challenge, getVerifyOpts(false));
+      const snap = {
+        title: "Key Attestation ('k' · UNIMLKEY1)",
+        result: res,
+        wireSummary:
+          `Sent: 'k' || u32(32) || challenge(${hex(challenge).slice(0, 24)}…)\n` +
+          `Recv: ${raw.length} chars (key-statement, ${res.mode === 1 ? "gpu-chain, gpu-signed, gpu-signature, " : ""}quote)`,
+      };
+      lastKeySnapshot = snap;
+      renderInspector(snap);
+
+      if (!res.good) {
+        sealPub = null;
+        attestedBaseline = null;
+        updateTrustHeader("bad", "key check FAILED · inspect");
+        setStage("Key attestation FAILED");
+        openInspector(snap);
+        return false;
+      }
+
+      sealPub = res.sealPub;
+      attestedBaseline = {
+        weights: res.hashes.weights,
+        tokens: res.hashes.tokens,
+        firmware: res.hashes.firmware,
+        rtmr1: res.quoteFields.RTMR1 || null,
+      };
+      activeModelName = res.model ? res.model.name : "Custom model";
+      activeMode = res.mode;
+      el("modelBadge").className = "pill " + (res.model && res.model.id !== "unloaded" ? "ok" : "warn");
+      el("modelBadge").textContent = activeModelName;
+      updateKv(0, kvMost);
+      updateTrustHeader(
+        res.mode === 1 ? "ok" : "warn",
+        res.mode === 1 ? "TDX ✓ · H100 CC ✓ · HPKE ✓" : "TDX ✓ · ordinary (dev) · HPKE ✓"
+      );
+      setStage("Attested & ready");
+      refreshTelemetryWindows();
+      return true;
+    } catch (err) {
+      if (err.busy || err.status === 503) {
+        setStage("Guest busy (503) — retry shortly");
+      } else {
+        updateTrustHeader("bad", "connect error · inspect");
+        setStage(String(err.message || err));
+      }
+      return false;
+    } finally {
+      el("connect").disabled = false;
+      el("emptyConnect").disabled = false;
+    }
+  }
+
+  async function runSealedTurn({ cmd, osMode = 0, reset = false, maxNew = 512 }) {
+    if (!sealPub) throw new Error("Not attested yet — click Connect & Attest ('k') first.");
+    return enqueueGuestTurn(async () => {
+      let verificationFailed = false;
+      try {
+        setStage("Sealing HPKE → H100 CC inference", true);
+        const relay = el("relay").value.trim();
+        const req = await buildOsRequest({ sealPub, maxNew, reset, osMode, cmd });
+        const raw = await sendSealedFrame(relay, "o", req.sealed);
+        setStage("Verifying TDX & P-384 → Mounting", true);
+        const res = await verifyAnswerResponse(raw, {
+          challenge: req.challenge,
+          questionBody: req.questionBody,
+          replyKey: req.replyKeyPair,
+        }, getVerifyOpts(true));
+
+        const snap = {
+          title: `Turn Proof ('o' · osMode=${osMode})`,
+          result: res,
+          wireSummary:
+            `Sent: 'o' || u32(${req.sealed.length}) || HPKE(enc||ct) [osMode=${osMode}, reset=${reset ? 1 : 0}, 0 plaintext bytes]\n` +
+            `Recv: ${raw.length} chars (sealed-answer + ${res.mode === 1 ? "H100 SPDM + " : ""}TDX quote, 0 plaintext bytes)`,
+        };
+        lastTurnSnapshot = snap;
+        renderInspector(snap);
+
+        if (!res.good) {
+          verificationFailed = true;
+          updateTrustHeader("bad", "turn FAILED · inspect");
+          setStage("Verification FAILED");
+          openInspector(snap);
+          throw new Error("Attestation check failed for this turn — output discarded.");
+        }
+
+        if (res.model) {
+          activeModelName = res.model.name;
+          el("modelBadge").textContent = activeModelName;
+        }
+        if (res.paceInfo && (res.paceInfo.pos != null || res.paceInfo.most != null)) {
+          updateKv(res.paceInfo.pos, res.paceInfo.most);
+        }
+        turnLog.unshift({
+          time: new Date().toLocaleTimeString(),
+          osMode,
+          reset,
+          cmd: cmd.slice(0, 48),
+          went: res.went.length,
+          came: res.came.length,
+          pace: res.pace,
+          badge: formatWindowBadge(res),
+        });
+        if (turnLog.length > 20) turnLog.pop();
+        setStage(`Verified · ${tokPerSecFromPace(res.pace) || "ready"}`);
+        refreshTelemetryWindows();
+        return { res, snap };
+      } catch (err) {
+        if (!verificationFailed) {
+          setStage(
+            err && (err.busy || err.status === 503)
+              ? "Guest busy (503) — retry shortly"
+              : "Error: " + String(err && err.message ? err.message : err)
+          );
+        }
+        throw err;
+      }
+    });
+  }
+
+  // ---- Window Manager
+  function refreshEmptyState() {
+    el("emptyState").style.display = windowsById.size === 0 ? "flex" : "none";
+  }
+
+  function renderMinimizedDock() {
+    const box = el("dockMin");
+    const items = [];
+    for (const w of windowsById.values()) {
+      if (!w.minimized) continue;
+      const b = make("button", w.title, "dock-min-btn");
+      b.type = "button";
+      b.onclick = () => {
+        w.minimized = false;
+        w.el.classList.remove("minimized");
+        focusWindow(w.id);
+        renderMinimizedDock();
+      };
+      items.push(b);
+    }
+    box.replaceChildren(...items);
+  }
+
+  function focusWindow(id) {
+    for (const w of windowsById.values()) w.el.classList.remove("focused");
+    const win = windowsById.get(id);
+    if (!win) return;
+    win.el.style.zIndex = String(++topZ);
+    win.el.classList.add("focused");
+  }
+
+  function createWindow({ title, width = 560, height = 430, badgeText = null, proofSnap = null }) {
+    const id = "win-" + (++winSeq);
+    const desk = el("desktop");
+    const rect = desk.getBoundingClientRect();
+    const w = Math.min(width, Math.max(320, (rect.width || 900) - 24));
+    const h = Math.min(height, Math.max(240, (rect.height || 600) - 24));
+    const offset = ((winSeq - 1) % 7) * 26;
+    const left = Math.max(8, Math.min(24 + offset, Math.max(8, (rect.width || 900) - w - 12)));
+    const top = Math.max(8, Math.min(18 + offset, Math.max(8, (rect.height || 600) - h - 12)));
+
+    const winEl = make("div", null, "win focused");
+    winEl.style.left = `${left}px`;
+    winEl.style.top = `${top}px`;
+    winEl.style.width = `${w}px`;
+    winEl.style.height = `${h}px`;
+    winEl.style.zIndex = String(++topZ);
+
+    const titlebar = make("div", null, "win-title");
+    const titleLeft = make("div", null, "win-title-left");
+    const titleText = make("span", title, "win-title-text");
+    titleLeft.append(titleText);
+
+    const badgeBtn = make("button", badgeText || "", "pill ok click");
+    badgeBtn.type = "button";
+    badgeBtn.style.fontSize = "0.69rem";
+    badgeBtn.style.padding = "2px 8px";
+    if (!badgeText) badgeBtn.hidden = true;
+
+    const actions = make("div", null, "win-title-actions");
+    const minBtn = make("button", "_", "win-ctl"); minBtn.type = "button"; minBtn.title = "Minimize";
+    const maxBtn = make("button", "□", "win-ctl"); maxBtn.type = "button"; maxBtn.title = "Maximize";
+    const closeBtn = make("button", "×", "win-ctl"); closeBtn.type = "button"; closeBtn.title = "Close";
+    actions.append(badgeBtn, minBtn, maxBtn, closeBtn);
+    titlebar.append(titleLeft, actions);
+
+    const body = make("div", null, "win-body");
+    const resizeGrip = make("div", null, "win-resize");
+    winEl.append(titlebar, body, resizeGrip);
+    desk.append(winEl);
+
+    const winObj = {
+      id,
+      title,
+      el: winEl,
+      titleText,
+      badgeBtn,
+      actions,
+      body,
+      proofSnap,
+      minimized: false,
+      maximized: false,
+      iframe: null,
+      bridgeToken: null,
+      onTelemetry: null,
+    };
+    windowsById.set(id, winObj);
+    focusWindow(id);
+    refreshEmptyState();
+
+    badgeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openInspector(winObj.proofSnap);
+    });
+
+    winEl.addEventListener("pointerdown", () => focusWindow(id));
+
+    minBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      winObj.minimized = true;
+      winEl.classList.add("minimized");
+      renderMinimizedDock();
+    });
+    maxBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      winObj.maximized = !winObj.maximized;
+      winEl.classList.toggle("maximized", winObj.maximized);
+      focusWindow(id);
+    });
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      windowsById.delete(id);
+      winEl.remove();
+      renderMinimizedDock();
+      refreshEmptyState();
+    });
+
+    // Pointer dragging via titlebar
+    titlebar.addEventListener("pointerdown", (ev) => {
+      if (ev.target.closest("button") || winObj.maximized) return;
+      focusWindow(id);
+      const startX = ev.clientX, startY = ev.clientY;
+      const origLeft = winEl.offsetLeft, origTop = winEl.offsetTop;
+      titlebar.setPointerCapture(ev.pointerId);
+      const onMove = (m) => {
+        const dRect = desk.getBoundingClientRect();
+        const nx = Math.max(0, Math.min(dRect.width - 120, origLeft + (m.clientX - startX)));
+        const ny = Math.max(0, Math.min(dRect.height - 40, origTop + (m.clientY - startY)));
+        winEl.style.left = `${nx}px`;
+        winEl.style.top = `${ny}px`;
+      };
+      const onUp = () => {
+        titlebar.removeEventListener("pointermove", onMove);
+        titlebar.removeEventListener("pointerup", onUp);
+      };
+      titlebar.addEventListener("pointermove", onMove);
+      titlebar.addEventListener("pointerup", onUp);
+    });
+
+    // Pointer resize via bottom-right corner
+    resizeGrip.addEventListener("pointerdown", (ev) => {
+      if (winObj.maximized) return;
+      ev.stopPropagation();
+      focusWindow(id);
+      const startX = ev.clientX, startY = ev.clientY;
+      const origW = winEl.offsetWidth, origH = winEl.offsetHeight;
+      resizeGrip.setPointerCapture(ev.pointerId);
+      const onMove = (m) => {
+        winEl.style.width = `${Math.max(300, origW + (m.clientX - startX))}px`;
+        winEl.style.height = `${Math.max(220, origH + (m.clientY - startY))}px`;
+      };
+      const onUp = () => {
+        resizeGrip.removeEventListener("pointermove", onMove);
+        resizeGrip.removeEventListener("pointerup", onUp);
+      };
+      resizeGrip.addEventListener("pointermove", onMove);
+      resizeGrip.addEventListener("pointerup", onUp);
+    });
+
+    return winObj;
+  }
+
+  function setWindowProof(winObj, res, snap) {
+    winObj.proofSnap = snap;
+    winObj.badgeBtn.textContent = formatWindowBadge(res);
+    winObj.badgeBtn.className = "pill click " + (res.mode === 1 ? "ok" : "warn");
+    winObj.badgeBtn.hidden = false;
+  }
+
+  // ---- Window Constructors
+  function openSandboxedAppWindow({ title, rawHtml, res, snap }) {
+    const winObj = createWindow({
+      title,
+      width: 640,
+      height: 500,
+      badgeText: res ? formatWindowBadge(res) : "sandboxed",
+      proofSnap: snap || null,
+    });
+    if (res) setWindowProof(winObj, res, snap);
+
+    const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
+    winObj.bridgeToken = bridgeToken;
+
+    let currentRaw = extractHtmlApp(rawHtml);
+    let showingSource = false;
+
+    const srcToggle = make("button", "Source", "win-ctl");
+    srcToggle.type = "button";
+    srcToggle.style.width = "auto";
+    srcToggle.style.padding = "0 7px";
+    srcToggle.title = "Toggle HTML source";
+    winObj.actions.insertBefore(srcToggle, winObj.actions.firstChild);
+
+    const iframe = document.createElement("iframe");
+    iframe.className = "win-frame";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
+    winObj.iframe = iframe;
+
+    const srcPre = make("pre", currentRaw, "win-source");
+    srcPre.hidden = true;
+
+    const refineBar = make("form", null, "win-refine");
+    const refineInput = document.createElement("input");
+    refineInput.type = "text";
+    refineInput.placeholder = "Refine this app (continues KV, osMode=1)…";
+    const refineBtn = make("button", "Refine");
+    refineBtn.type = "submit";
+    refineBar.append(refineInput, refineBtn);
+
+    winObj.body.append(iframe, srcPre, refineBar);
+
+    srcToggle.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      showingSource = !showingSource;
+      iframe.hidden = showingSource;
+      srcPre.hidden = !showingSource;
+      srcToggle.textContent = showingSource ? "App" : "Source";
+    });
+
+    refineBar.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const prompt = refineInput.value.trim();
+      if (!prompt) return;
+      refineBtn.disabled = true;
+      refineInput.disabled = true;
+      try {
+        const maxNew = Number(el("spotMaxNew").value) || 1024;
+        const { res: r2, snap: s2 } = await runSealedTurn({ cmd: prompt, osMode: 1, reset: false, maxNew });
+        currentRaw = extractHtmlApp(r2.text);
+        iframe.srcdoc = buildSandboxedAppDoc(currentRaw, bridgeToken);
+        srcPre.textContent = currentRaw;
+        setWindowProof(winObj, r2, s2);
+        refineInput.value = "";
+      } catch (err) {
+        refineInput.placeholder = String(err.message || err);
+      } finally {
+        refineBtn.disabled = false;
+        refineInput.disabled = false;
+      }
+    });
+
+    return winObj;
+  }
+
+  function openBuiltInNotesWindow() {
+    const winObj = createWindow({ title: "AI Notes & Writer (sandboxed syscall app)", width: 620, height: 460 });
+    const bridgeToken = hex(crypto.getRandomValues(new Uint8Array(16)));
+    winObj.bridgeToken = bridgeToken;
+    const iframe = document.createElement("iframe");
+    iframe.className = "win-frame";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.srcdoc = buildSandboxedAppDoc(BUILTIN_NOTES_HTML, bridgeToken);
+    winObj.iframe = iframe;
+    winObj.body.append(iframe);
+    return winObj;
+  }
+
+  function openAssistantWindow(initialPrompt = null, initialMaxNew = 512, initialReset = true) {
+    const winObj = createWindow({ title: "Neural Assistant (osMode=2)", width: 520, height: 460 });
+    let resetNext = initialReset;
+
+    const log = make("div", null, "scroll-pad");
+    const intro = make("div", null, "chat-msg");
+    intro.append(make("div", "system", "who"), make("div", "Multi-turn assistant in Qwen's 8K KV context. Replies are HPKE-sealed and attested per turn.", "txt"));
+    log.append(intro);
+
+    const bar = make("form", null, "win-refine");
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.placeholder = "Ask the Neural Assistant…";
+    const newBtn = make("button", "Fresh KV", "secondary");
+    newBtn.type = "button";
+    const sendBtn = make("button", "Send");
+    sendBtn.type = "submit";
+    bar.append(inp, newBtn, sendBtn);
+    winObj.body.append(log, bar);
+
+    newBtn.addEventListener("click", () => {
+      resetNext = true;
+      const note = make("div", null, "chat-msg");
+      note.append(make("div", "session", "who"), make("div", "Next turn will reset the KV session (flags bit 0 = 1).", "txt"));
+      log.append(note);
+      log.scrollTop = log.scrollHeight;
+    });
+
+    async function send(textPrompt, maxNew) {
+      const u = make("div", null, "chat-msg user");
+      u.append(make("div", "you", "who"), make("div", textPrompt, "txt"));
+      log.append(u);
+      log.scrollTop = log.scrollHeight;
+      sendBtn.disabled = true;
+      inp.disabled = true;
+      try {
+        const { res, snap } = await runSealedTurn({ cmd: textPrompt, osMode: 2, reset: resetNext, maxNew });
+        resetNext = false;
+        setWindowProof(winObj, res, snap);
+        const a = make("div", null, "chat-msg");
+        a.append(make("div", "unimlOS", "who"), make("div", res.text, "txt"));
+        const meta = make("div", `${formatWindowBadge(res)} · ${res.went.length} in / ${res.came.length} out`, "meta");
+        if (/<[a-z][\s\S]*>/i.test(res.text)) {
+          const prevBtn = make("button", "Open HTML in sandbox", "secondary");
+          prevBtn.type = "button";
+          prevBtn.style.padding = "2px 8px";
+          prevBtn.style.fontSize = "0.72rem";
+          prevBtn.onclick = () => openSandboxedAppWindow({ title: "Assistant Widget", rawHtml: res.text, res, snap });
+          meta.append(prevBtn);
+        }
+        a.append(meta);
+        log.append(a);
+      } catch (err) {
+        const e = make("div", null, "chat-msg");
+        e.append(make("div", "error", "who"), make("div", String(err.message || err), "txt"));
+        log.append(e);
+      } finally {
+        log.scrollTop = log.scrollHeight;
+        sendBtn.disabled = false;
+        inp.disabled = false;
+        inp.focus();
+      }
+    }
+
+    bar.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const q = inp.value.trim();
+      if (!q) return;
+      inp.value = "";
+      send(q, Number(el("spotMaxNew").value) || 512);
+    });
+
+    if (initialPrompt) send(initialPrompt, initialMaxNew);
+    return winObj;
+  }
+
+  function openTerminalWindow(initialCmd = null, initialMaxNew = 256, initialReset = true) {
+    const winObj = createWindow({ title: "Linux Terminal (user@uniml:~$ · osMode=0)", width: 600, height: 430 });
+    let resetNext = initialReset;
+    const hist = [];
+    let hIdx = -1;
+
+    const wrap = make("div", null, "term-wrap");
+    const log = make("div", null, "term-log");
+    const addEntry = (cls, cmd, out, meta) => {
+      const e = make("div", null, "term-entry " + cls);
+      if (cmd != null) e.append(make("div", "user@uniml:~$ " + cmd, "cmd"));
+      if (out != null) e.append(make("div", out, "out"));
+      if (meta) e.append(make("div", meta, "meta"));
+      log.append(e);
+      log.scrollTop = log.scrollHeight;
+    };
+    addEntry("sys", null, "Ubuntu Linux simulation inside H100 CC. Every command is HPKE-sealed ('o', osMode=0).", null);
+
+    const chips = make("div", null, "term-chips");
+    for (const c of ["uname -a", "ls -la /", "cat /etc/os-release", "free -h", 'python3 -c "print(2**32)"']) {
+      const b = make("button", c, "chip");
+      b.type = "button";
+      b.onclick = () => runCmd(c, Number(el("spotMaxNew").value) || 256);
+      chips.append(b);
+    }
+    const resetChip = make("button", "New session", "chip");
+    resetChip.type = "button";
+    resetChip.onclick = () => {
+      resetNext = true;
+      addEntry("sys", null, "[next command resets OS session (flags bit 0 = 1)]", null);
+    };
+    chips.append(resetChip);
+
+    const inputRow = make("div", null, "term-input");
+    inputRow.append(make("span", "user@uniml:~$", "cmd"));
+    const ta = document.createElement("textarea");
+    ta.rows = 1;
+    ta.placeholder = "Enter command…";
+    ta.spellcheck = false;
+    const runBtn = make("button", "Send");
+    runBtn.type = "button";
+    inputRow.append(ta, runBtn);
+
+    wrap.append(log, chips, inputRow);
+    winObj.body.append(wrap);
+
+    async function runCmd(cmd, maxNew) {
+      hist.unshift(cmd);
+      hIdx = -1;
+      ta.disabled = true;
+      runBtn.disabled = true;
+      try {
+        const { res, snap } = await runSealedTurn({ cmd, osMode: 0, reset: resetNext, maxNew });
+        resetNext = false;
+        setWindowProof(winObj, res, snap);
+        addEntry("turn", cmd, res.text, `${formatWindowBadge(res)} · ${res.went.length} in / ${res.came.length} out · ${res.pace}`);
+      } catch (err) {
+        addEntry("err", cmd, String(err.message || err), null);
+      } finally {
+        ta.disabled = false;
+        runBtn.disabled = false;
+        ta.focus();
+      }
+    }
+
+    runBtn.onclick = () => {
+      const cmd = ta.value.trim();
+      if (!cmd) return;
+      ta.value = "";
+      runCmd(cmd, Number(el("spotMaxNew").value) || 256);
+    };
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        runBtn.click();
+      } else if (e.key === "ArrowUp" && ta.selectionStart === 0 && hIdx + 1 < hist.length) {
+        e.preventDefault();
+        ta.value = hist[++hIdx];
+      } else if (e.key === "ArrowDown" && ta.selectionStart === ta.value.length) {
+        e.preventDefault();
+        ta.value = hIdx > 0 ? hist[--hIdx] : (hIdx = -1, "");
+      }
+    });
+
+    if (initialCmd) runCmd(initialCmd, initialMaxNew);
+    return winObj;
+  }
+
+  function openStudioWindow() {
+    const winObj = createWindow({ title: "App Studio · 1-Click Generative Apps", width: 610, height: 440 });
+    const pad = make("div", null, "scroll-pad");
+    pad.append(make("p", "Click any preset to synthesize a verified, sandboxed HTML5 app in H100 CC mode (osMode=1):", null));
+    const grid = make("div", null, "studio-grid");
+    for (const item of PRIMARY_SUGGESTIONS) {
+      const card = make("button", null, "preset-card");
+      card.type = "button";
+      card.append(make("b", item.label), make("span", item.prompt.slice(0, 72) + "…"));
+      card.onclick = () => launchSuggestion(item);
+      grid.append(card);
+    }
+    pad.append(grid);
+    winObj.body.append(pad);
+    return winObj;
+  }
+
+  function openTelemetryWindow() {
+    const winObj = createWindow({ title: "Trust & Telemetry", width: 540, height: 420 });
+    const pad = make("div", null, "scroll-pad");
+    winObj.body.append(pad);
+
+    const draw = () => {
+      const facts = make("div", null, "facts");
+      const addF = (k, v) => {
+        const d = make("div");
+        d.append(make("b", k));
+        const sp = make("span"); sp.append(make("code", v)); d.append(sp);
+        facts.append(d);
+      };
+      addF("Active model", activeModelName);
+      addF("GPU mode", activeMode === 1 ? "1 (H100 Confidential Computing)" : activeMode === 0 ? "0 (Ordinary)" : "unattested");
+      addF("KV context", `${kvPos} / ${kvMost} tokens`);
+      if (lastKeySnapshot && lastKeySnapshot.result.quoteFields) {
+        const q = lastKeySnapshot.result.quoteFields;
+        addF("TDX MRTD", q.MRTD || "—");
+        addF("TDX RTMR1", q.RTMR1 || "—");
+      }
+      if (lastKeySnapshot && lastKeySnapshot.result.gpu) {
+        const g = lastKeySnapshot.result.gpu;
+        addF("NVIDIA chain", g.certNames.join(" → "));
+        addF("SPDM blocks", `${g.numBlocks} (${g.nonzeroBlocks} non-zero)`);
+      }
+
+      const histTitle = make("div", "Verified Turns", "section-title");
+      const rows = make("div", null, "rows");
+      if (!turnLog.length) {
+        const r = make("div", null, "row");
+        r.append(make("div", "none", "mark"), make("div", "No turns executed yet."));
+        rows.append(r);
+      } else {
+        for (const t of turnLog) {
+          const r = make("div", null, "row");
+          r.append(make("div", "m=" + t.osMode, "mark"));
+          const c = make("div");
+          c.append(make("b", `${t.time} · ${t.cmd}`), make("span", `${t.badge} · ${t.went} in / ${t.came} out · ${t.pace}`));
+          r.append(c);
+          rows.append(r);
+        }
+      }
+      pad.replaceChildren(facts, histTitle, rows);
+    };
+    winObj.onTelemetry = draw;
+    draw();
+    return winObj;
+  }
+
+  function refreshTelemetryWindows() {
+    for (const w of windowsById.values()) {
+      if (w.onTelemetry) w.onTelemetry();
+    }
+  }
+
+  async function launchPrompt({ prompt, osMode, maxNew, reset }) {
+    if (!sealPub) {
+      el("spotInput").value = prompt;
+      el("spotMode").value = String(osMode);
+      setStage("Click Connect & Attest ('k') first");
+      return;
+    }
+    if (osMode === 1) {
+      try {
+        const { res, snap } = await runSealedTurn({ cmd: prompt, osMode: 1, reset, maxNew });
+        const title = prompt.length > 36 ? prompt.slice(0, 36) + "…" : prompt;
+        openSandboxedAppWindow({ title, rawHtml: res.text, res, snap });
+      } catch (err) {
+        if (err.busy || err.status === 503) setStage("Guest busy (503) — retry shortly");
+      }
+    } else if (osMode === 2) {
+      openAssistantWindow(prompt, maxNew, reset);
+    } else {
+      openTerminalWindow(prompt, maxNew, reset);
+    }
+  }
+
+  function launchSuggestion(item) {
+    if (!sealPub) {
+      el("spotInput").value = item.prompt;
+      el("spotMode").value = "1";
+      el("spotMaxNew").value = "1024";
+      el("spotFreshKv").checked = true;
+      setStage("Filled Spotlight — click Connect & Attest ('k') to build");
+      el("connect").focus();
+      return;
+    }
+    launchPrompt({ prompt: item.prompt, osMode: 1, maxNew: 1024, reset: true });
+  }
+
+  function renderSuggestions() {
+    const slice = [];
+    for (let i = 0; i < 8; i++) {
+      slice.push(ALL_SUGGESTIONS[(suggestOffset + i) % ALL_SUGGESTIONS.length]);
+    }
+    el("suggestPills").replaceChildren(...slice.map((item) => {
+      const b = make("button", item.label, "suggest-pill");
+      b.type = "button";
+      b.title = item.prompt;
+      b.onclick = () => launchSuggestion(item);
+      return b;
+    }));
+  }
+
+  // ---- Strict postMessage Bridge for sandbox="allow-scripts" iframes
+  window.addEventListener("message", async (ev) => {
+    const d = ev.data;
+    if (!d || d.type !== "unimlOS:ask") return;
+    let owner = null;
+    for (const w of windowsById.values()) {
+      if (w.iframe && ev.source === w.iframe.contentWindow && typeof d.token === "string" && d.token === w.bridgeToken) {
+        owner = w;
+        break;
+      }
+    }
+    if (!owner) return; // Reject spoofed source or mismatched bridgeToken
+
+    const reply = (payload) => {
+      if (owner.iframe && owner.iframe.contentWindow) {
+        owner.iframe.contentWindow.postMessage({ type: "unimlOS:reply", id: d.id, token: owner.bridgeToken, ...payload }, "*");
+      }
+    };
+    try {
+      const maxNew = Math.max(1, Math.min(2048, Number(d.maxNew) || 512));
+      const osMode = Number.isInteger(d.osMode) && d.osMode >= 0 && d.osMode <= 3 ? d.osMode : 2;
+      const { res, snap } = await runSealedTurn({
+        cmd: String(d.prompt || ""),
+        osMode,
+        reset: Boolean(d.reset),
+        maxNew,
+      });
+      setWindowProof(owner, res, snap);
+      reply({ ok: true, text: res.text, pace: res.pace, pos: kvPos, most: kvMost });
+    } catch (err) {
+      reply({ ok: false, error: err.busy || err.status === 503 ? "Guest busy (503) — please retry in a moment." : String(err.message || err) });
+    }
+  });
+
+  // ---- UI Wire-up
+  el("connect").addEventListener("click", connectAndAttest);
+  el("emptyConnect").addEventListener("click", connectAndAttest);
+  el("trustPill").addEventListener("click", () => openInspector(null));
+  el("drawerClose").addEventListener("click", closeInspector);
+  el("drawerBackdrop").addEventListener("click", closeInspector);
 
   el("fillQwen4B").addEventListener("click", () => {
     const m = KNOWN_MODELS["qwen3-4b"];
-    if (!m.weights) {
-      appendLog("sys", null, "Qwen3-4B reference weights hash not yet configured; pin manually or connect to inspect attested hash.", null);
-    } else {
-      el("pinWeights").value = m.weights;
-    }
+    el("pinWeights").value = m.weights || "";
     el("pinTokens").value = m.tokens;
     el("pinFirmware").value = m.firmware;
   });
@@ -405,222 +1370,40 @@
     el("pinFirmware").value = "";
   });
 
-  el("connect").addEventListener("click", async () => {
-    if (busy) return;
-    busy = true;
-    sealPub = null;
-    attestedBaseline = null;
-    setControlsEnabled(false);
-    el("connect").disabled = true;
-    setVerdict("Fetching 'k' key attestation and verifying TDX + H100 P-384 evidence…", "", "");
-    try {
-      const relay = el("relay").value.trim();
-      const { raw, challenge } = await fetchKey(relay);
-      const res = await verifyKeyResponse(raw, challenge, getVerifyOpts());
-      renderInspector({
-        kind: "'k'",
-        result: res,
-        wireSummary:
-          `Sent: 'k' || u32(32) || challenge(${hex(challenge).slice(0, 24)}…)\n` +
-          `Recv: ${raw.length} chars (key-statement, ${res.mode === 1 ? "gpu-chain, gpu-signed, gpu-signature, " : ""}quote)`,
-      });
-
-      if (!res.good) {
-        el("modeBadge").className = "badge bad";
-        el("modeBadge").textContent = "key check failed";
-        setVerdict("Key attestation FAILED. Nothing will be sealed to this host.", "bad", "See the failing step in the inspector.");
-        appendLog("err", null, "Attestation failed — refusing to seal prompts.", null);
-        return;
-      }
-
-      sealPub = res.sealPub;
-      attestedBaseline = {
-        weights: res.hashes.weights,
-        tokens: res.hashes.tokens,
-        firmware: res.hashes.firmware,
-        rtmr1: res.quoteFields.RTMR1 || null,
-      };
-      resetNext = true;
-      const modelName = res.model ? res.model.name : "Custom model";
-      el("modelBadge").className = "badge " + (res.model && res.model.id !== "unloaded" ? "ok" : "warn");
-      el("modelBadge").textContent = modelName;
-      el("modeBadge").className = "badge " + (res.mode === 1 ? "ok" : "warn");
-      el("modeBadge").textContent = res.mode === 1 ? "H100 CC (mode=1)" : "ordinary (mode=0)";
-      el("kvBadge").className = "badge ok";
-      el("kvBadge").textContent = "KV 0 / 4096";
-
-      if (res.mode === 1) {
-        setVerdict(
-          `Verified (${modelName}): Intel TDX quote + NVIDIA H100 Confidential Computing (mode = 1) + HPKE key active.`,
-          "good",
-          `seal-pub ${res.hashes.sealPub.slice(0, 24)}…`
-        );
-      } else {
-        setVerdict(
-          `Verified (${modelName}) in ordinary mode (mode = 0, local dev override).`,
-          "",
-          "TDX quote holds, but the card is in ordinary mode and vouches for nothing."
-        );
-      }
-      appendLog(
-        "sys",
-        null,
-        `Attested ${modelName} sealing key ${res.hashes.sealPub.slice(0, 16)}… (mode=${res.mode}). Next command starts a fresh OS session.`,
-        null
-      );
-    } catch (err) {
-      if (err.busy || err.status === 503) {
-        setVerdict("Guest is busy serving another visitor (503).", "", "Please click Connect & Verify ('k') again in a moment.");
-        appendLog("sys", null, "Relay busy (503): another visitor is currently using the H100. Retry shortly.", null);
-      } else {
-        setVerdict("Connection or attestation error: " + (err.message || err), "bad");
-        appendLog("err", null, String(err.message || err), null);
-      }
-    } finally {
-      busy = false;
-      el("connect").disabled = false;
-      setControlsEnabled(Boolean(sealPub));
-      if (sealPub) el("cmdInput").focus();
-    }
+  const submitSpotlight = () => {
+    const prompt = el("spotInput").value.trim();
+    if (!prompt) return;
+    const osMode = Number(el("spotMode").value);
+    const maxNew = Number(el("spotMaxNew").value) || 1024;
+    const reset = el("spotFreshKv").checked;
+    el("spotInput").value = "";
+    launchPrompt({ prompt, osMode, maxNew, reset });
+  };
+  el("spotRun").addEventListener("click", submitSpotlight);
+  el("spotInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submitSpotlight(); }
   });
 
-  el("resetBtn").addEventListener("click", () => {
-    if (!sealPub || busy) return;
-    resetNext = true;
-    setControlsEnabled(true);
-    appendLog("sys", null, "[next command will reset the OS session (flags=1)]", null);
-    el("cmdInput").focus();
+  el("shuffleBtn").addEventListener("click", () => {
+    suggestOffset = (suggestOffset + 4) % ALL_SUGGESTIONS.length;
+    renderSuggestions();
   });
 
-  async function submitCommand() {
-    if (!sealPub || busy) return;
-    const cmd = el("cmdInput").value.trim();
-    if (!cmd) return;
+  el("dockStudio").addEventListener("click", openStudioWindow);
+  el("dockNotes").addEventListener("click", openBuiltInNotesWindow);
+  el("emptyNotes").addEventListener("click", openBuiltInNotesWindow);
+  el("dockAssistant").addEventListener("click", () => openAssistantWindow());
+  el("dockTerminal").addEventListener("click", () => openTerminalWindow());
+  el("emptyTerm").addEventListener("click", () => openTerminalWindow());
+  el("dockTelemetry").addEventListener("click", openTelemetryWindow);
 
-    const maxNew = Number(el("maxNew").value);
-    const isReset = resetNext;
-    history.unshift(cmd);
-    histIdx = -1;
-    el("cmdInput").value = "";
-    busy = true;
-    setControlsEnabled(true);
-    el("connect").disabled = true;
+  renderSuggestions();
+  updateKv(0, 8192);
 
-    try {
-      const relay = el("relay").value.trim();
-      const req = await buildOsRequest({ sealPub, maxNew, reset: isReset, cmd });
-      const raw = await sendSealedFrame(relay, "o", req.sealed);
-
-      const opts = getVerifyOpts();
-      // Always pin each turn to the same attested weights/tokens/firmware/RTMR1 from 'k'
-      if (attestedBaseline) {
-        if (!opts.expectedWeightsHash) opts.expectedWeightsHash = attestedBaseline.weights;
-        if (!opts.expectedTokensHash) opts.expectedTokensHash = attestedBaseline.tokens;
-        if (!opts.expectedFirmwareHash) opts.expectedFirmwareHash = attestedBaseline.firmware;
-        if (!opts.expectedRtmr1 && attestedBaseline.rtmr1) opts.expectedRtmr1 = attestedBaseline.rtmr1;
-      }
-
-      const res = await verifyAnswerResponse(raw, {
-        challenge: req.challenge,
-        questionBody: req.questionBody,
-        replyKey: req.replyKeyPair,
-      }, opts);
-
-      renderInspector({
-        kind: "'o'",
-        result: res,
-        wireSummary:
-          `Sent: 'o' || u32(${req.sealed.length}) || HPKE(enc||ct) [flags=${isReset ? 1 : 0}, 0 plaintext bytes]\n` +
-          `Recv: ${raw.length} chars (sealed-answer + ${res.mode === 1 ? "H100 SPDM + " : ""}TDX quote, 0 plaintext bytes)`,
-      });
-
-      if (!res.good) {
-        appendLog("err", cmd, "Verification FAILED for this turn's response — output discarded.", null);
-        setVerdict("Turn verification FAILED. Do not trust the relay's reply.", "bad", "See failing check in inspector.");
-        return;
-      }
-
-      resetNext = false;
-      if (res.model) {
-        el("modelBadge").className = "badge ok";
-        el("modelBadge").textContent = res.model.name;
-      }
-      if (res.paceInfo && res.paceInfo.pos != null) {
-        el("kvBadge").textContent = `KV ${res.paceInfo.pos} / ${res.paceInfo.most || 4096}`;
-      }
-      const meta = [
-        `TDX ✓`,
-        res.mode === 1 ? `H100 P-384 ✓` : `mode=0 (dev)`,
-        `HPKE ✓`,
-        `${res.went.length} in / ${res.came.length} out`,
-        res.pace,
-      ].join(" · ");
-      appendLog("turn", cmd, res.text, meta);
-    } catch (err) {
-      if (err.busy || err.status === 503) {
-        // Preserve session state & input on 503 busy queue so visitor can immediately retry.
-        el("cmdInput").value = cmd;
-        appendLog("sys", cmd, "[503 busy] Guest is serving another visitor; your command was kept in the input box — press Enter to retry.", null);
-      } else {
-        appendLog("err", cmd, String(err.message || err), null);
-      }
-    } finally {
-      busy = false;
-      el("connect").disabled = false;
-      setControlsEnabled(Boolean(sealPub));
-      if (sealPub) el("cmdInput").focus();
-    }
-  }
-
-  el("sendBtn").addEventListener("click", submitCommand);
-  el("cmdInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submitCommand();
-    } else if (e.key === "ArrowUp" && el("cmdInput").selectionStart === 0) {
-      if (histIdx + 1 < history.length) {
-        e.preventDefault();
-        histIdx++;
-        el("cmdInput").value = history[histIdx];
-      }
-    } else if (e.key === "ArrowDown" && el("cmdInput").selectionStart === el("cmdInput").value.length) {
-      if (histIdx > 0) {
-        e.preventDefault();
-        histIdx--;
-        el("cmdInput").value = history[histIdx];
-      } else if (histIdx === 0) {
-        e.preventDefault();
-        histIdx = -1;
-        el("cmdInput").value = "";
-      }
-    }
-  });
-
-  for (const chip of el("chips").querySelectorAll(".chip")) {
-    chip.addEventListener("click", () => {
-      if (chip.disabled) return;
-      el("cmdInput").value = chip.dataset.cmd || "";
-      submitCommand();
-    });
-  }
-
-  // Non-blocking relay probe on load to show guest reachability & model hint.
   relayInfo(el("relay").value.trim()).then((info) => {
     if (sealPub) return;
     const hint = info.modelHint ? ` (${info.modelHint})` : "";
-    if (info.guestReachable) {
-      setVerdict(
-        `Relay reachable; guest is up${hint}.`,
-        "",
-        "Click “Connect & Verify ('k')” to attest the TDX quote and H100 CC state before sending commands."
-      );
-    } else {
-      setVerdict(
-        "Relay reachable, waiting for guest on TCP port.",
-        "",
-        "Start or finish loading the TDX guest, then click “Connect & Verify ('k')”."
-      );
-    }
+    setStage(info.guestReachable ? `Relay up; guest ready${hint}` : "Relay up; waiting for guest");
   }).catch(() => {});
 })();
 </script>

@@ -137,46 +137,59 @@ def make_handler(relay, docs_dir=DOCS_DIR, landing="index", model_hint="", quiet
             if not quiet:
                 sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
 
-        def _send(self, status, content_type, body, cors=False):
+        def _send(self, status, content_type, body, cors=False, head_only=False, content_length=None):
             if status >= 400:
                 self.close_connection = True
+            length = len(body) if content_length is None else content_length
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            if content_type:
+                self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if status >= 400:
                 self.send_header("Connection", "close")
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
-            self.wfile.write(body)
+            if not head_only and body:
+                self.wfile.write(body)
 
-        def _json(self, status, obj, cors=True):
-            self._send(status, "application/json; charset=utf-8", json.dumps(obj).encode("utf-8"), cors=cors)
+        def _json(self, status, obj, cors=True, head_only=False):
+            self._send(
+                status,
+                "application/json; charset=utf-8",
+                json.dumps(obj).encode("utf-8"),
+                cors=cors,
+                head_only=head_only,
+            )
 
-        def _serve_file(self, rel_path):
+        def _serve_file(self, rel_path, head_only=False):
             candidate = os.path.realpath(os.path.join(real_docs, rel_path.lstrip("/")))
             if candidate != real_docs and not candidate.startswith(real_docs + os.sep):
-                return self._json(403, {"error": "forbidden"}, cors=False)
+                return self._json(403, {"error": "forbidden"}, cors=False, head_only=head_only)
             if not os.path.isfile(candidate):
-                return self._json(404, {"error": "not found"}, cors=False)
+                return self._json(404, {"error": "not found"}, cors=False, head_only=head_only)
             _, ext = os.path.splitext(candidate)
             mime = MIME_TYPES.get(ext.lower(), "application/octet-stream")
+            if head_only:
+                return self._send(200, mime, b"", head_only=True, content_length=os.path.getsize(candidate))
             with open(candidate, "rb") as f:
                 self._send(200, mime, f.read())
 
         def do_OPTIONS(self):
             self._send(204, "text/plain; charset=utf-8", b"", cors=True)
 
-        def do_GET(self):
+        def _handle_read(self, head_only=False):
             path = self.path.split("?", 1)[0]
+            if path == "/favicon.ico":
+                return self._send(204, None, b"", head_only=True)
             if path == "/":
-                return self._serve_file(landing_file)
+                return self._serve_file(landing_file, head_only=head_only)
             if path == "/os":
-                return self._serve_file("os.html")
+                return self._serve_file("os.html", head_only=head_only)
             if path == "/api/health":
                 reachable = relay.check_reachable()
                 return self._json(200, {
@@ -185,7 +198,7 @@ def make_handler(relay, docs_dir=DOCS_DIR, landing="index", model_hint="", quiet
                     "busy": relay.is_busy(),
                     "modelHint": model_hint,
                     "landing": landing,
-                })
+                }, head_only=head_only)
             if path == "/api/info":
                 reachable = relay.check_reachable()
                 return self._json(200, {
@@ -197,10 +210,16 @@ def make_handler(relay, docs_dir=DOCS_DIR, landing="index", model_hint="", quiet
                     "guest": f"{relay.host}:{relay.port}",
                     "allowed_frames": ["k", "e", "o"],
                     "untrusted_relay": True,
-                })
+                }, head_only=head_only)
             if path.startswith("/api/"):
-                return self._json(404, {"error": "not found"})
-            return self._serve_file(path)
+                return self._json(404, {"error": "not found"}, head_only=head_only)
+            return self._serve_file(path, head_only=head_only)
+
+        def do_HEAD(self):
+            self._handle_read(head_only=True)
+
+        def do_GET(self):
+            self._handle_read(head_only=False)
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]

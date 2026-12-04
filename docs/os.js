@@ -475,21 +475,112 @@
 
   // Builds a sealed `'o'` OS command frame body (`enc(32B) || ct`).
   // Inner plaintext: `challenge(32B) || replyPub(32B) || u32le(maxNew) || u8(flags) || utf8(cmd)`.
-  async function buildOsRequest({ sealPub, maxNew = 256, reset = false, cmd, challenge, replyKeyPair, ephemeral }) {
+  // `flags` bit 0 = reset KV session; bits 2:1 = osMode (0: Linux, 1: App, 2: Assistant, 3: Custom).
+  async function buildOsRequest({
+    sealPub,
+    maxNew = 256,
+    reset = false,
+    osMode = 0,
+    cmd,
+    challenge,
+    replyKeyPair,
+    ephemeral,
+  }) {
     const cmdText = String(cmd ?? "");
     const cmdBytes = text(cmdText);
     if (cmdBytes.length === 0) throw new Error("OS command must not be empty");
-    if (!Number.isInteger(maxNew) || maxNew < 1 || maxNew > 4096) {
-      throw new Error("maxNew must be between 1 and 4096");
+    if (!Number.isInteger(maxNew) || maxNew < 1 || maxNew > 8192) {
+      throw new Error("maxNew must be between 1 and 8192");
+    }
+    if (!Number.isInteger(osMode) || osMode < 0 || osMode > 3) {
+      throw new Error("osMode must be 0, 1, 2, or 3");
     }
     const ch = challenge || crypto.getRandomValues(new Uint8Array(32));
     const pair = replyKeyPair || await generateX25519KeyPair();
-    const flags = reset ? 1 : 0;
+    const flags = (reset ? 1 : 0) | ((osMode & 3) << 1);
     const questionBody = concat(push32le(maxNew), new Uint8Array([flags]), cmdBytes);
     const inner = concat(ch, pair.publicKeyBytes, questionBody);
     const sealed = await hpkeSeal(sealPub, INFO_QUESTION, new Uint8Array(0), inner, ephemeral);
     if (sealed.length > 65536) throw new Error("sealed OS request exceeds 64 KiB frame limit");
-    return { sealed, challenge: ch, replyKeyPair: pair, questionBody, maxNew, reset, cmd: cmdText };
+    return { sealed, challenge: ch, replyKeyPair: pair, questionBody, maxNew, reset, osMode, flags, cmd: cmdText };
+  }
+
+  // ---- Generative GUI App extraction & sandboxed iframe wrapper
+
+  function escapeHtmlText(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function extractHtmlApp(rawText) {
+    let s = String(rawText ?? "").trim();
+    // Strip markdown code fences (closed or truncated at maxNew)
+    const fenced = /```(?:html?|HTML?)?[ \t]*\r?\n([\s\S]*?)```/i.exec(s);
+    if (fenced) {
+      s = fenced[1].trim();
+    } else {
+      s = s.replace(/^```(?:html?|HTML?)?[ \t]*\r?\n?/i, "").replace(/\r?\n?```\s*$/, "").trim();
+    }
+
+    const docIdx = s.search(/<!doctype\s+html\b|<html\b/i);
+    if (docIdx >= 0) {
+      s = s.slice(docIdx);
+      const endMatch = /<\/html\s*>/gi;
+      let lastEnd = -1;
+      for (let m; (m = endMatch.exec(s));) lastEnd = m.index + m[0].length;
+      if (lastEnd >= 0) {
+        s = s.slice(0, lastEnd);
+      } else {
+        if (/<body\b/i.test(s) && !/<\/body\s*>/i.test(s)) s += "\n</body>";
+        s += "\n</html>";
+      }
+      return s;
+    }
+
+    const looksLikeHtml = /<(?:div|main|section|header|footer|canvas|svg|style|script|h1|h2|h3|p|table|form|button|input|ul|ol|body|head)\b/i.test(s);
+    const body = looksLikeHtml
+      ? s
+      : `<pre style="white-space:pre-wrap;font-family:ui-monospace,monospace;padding:16px;margin:0">${escapeHtmlText(s)}</pre>`;
+    return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n</head>\n<body>\n${body}\n</body>\n</html>`;
+  }
+
+  const SANDBOX_CSP =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:;";
+
+  function buildSandboxedAppDoc(rawHtml, bridgeToken) {
+    let doc = extractHtmlApp(rawHtml);
+    // Strip any model-supplied CSP meta tags so nothing can relax our strict CSP.
+    doc = doc.replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy)[^>]*>/gi, "");
+
+    const cspTag = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`;
+    const bridgeScript = `<script>(function(){` +
+      `var T=${JSON.stringify(String(bridgeToken || ""))};` +
+      `var pending=Object.create(null);var seq=0;` +
+      `window.addEventListener("message",function(ev){` +
+        `if(ev.source!==window.parent)return;` +
+        `var d=ev.data;if(!d||d.type!=="unimlOS:reply"||d.token!==T)return;` +
+        `var p=pending[d.id];if(!p)return;delete pending[d.id];clearTimeout(p.t);` +
+        `if(d.ok)p.resolve({text:d.text,pace:d.pace,pos:d.pos,most:d.most});` +
+        `else p.reject(new Error(d.error||"unimlOS syscall failed"));` +
+      `});` +
+      `window.unimlOS=Object.freeze({ask:function(prompt,opts){` +
+        `opts=opts||{};` +
+        `return new Promise(function(resolve,reject){` +
+          `var id="u"+(++seq)+"-"+Math.random().toString(36).slice(2);` +
+          `var t=setTimeout(function(){delete pending[id];reject(new Error("unimlOS.ask timed out"));},Number(opts.timeoutMs)||180000);` +
+          `pending[id]={resolve:resolve,reject:reject,t:t};` +
+          `window.parent.postMessage({type:"unimlOS:ask",id:id,token:T,prompt:String(prompt==null?"":prompt),maxNew:opts.maxNew||512,osMode:opts.osMode!=null?opts.osMode:2,reset:Boolean(opts.reset)},"*");` +
+        `});` +
+      `}});` +
+    `})();` + `<` + `/script>`;
+
+    const injected = `${cspTag}\n${bridgeScript}`;
+    if (/<head\b[^>]*>/i.test(doc)) {
+      return doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n${injected}`);
+    }
+    if (/<html\b[^>]*>/i.test(doc)) {
+      return doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>\n${injected}\n</head>`);
+    }
+    return `<!doctype html>\n<html>\n<head>\n${injected}\n</head>\n<body>\n${doc}\n</body>\n</html>`;
   }
 
   // Builds a sealed `'e'` single-turn prompt frame body (`enc(32B) || ct`).
@@ -562,6 +653,7 @@
     REFERENCE_HASHES,
     KNOWN_MODELS,
     ZERO_HASH,
+    SANDBOX_CSP,
     identifyModel,
     parseResponseFields,
     parseKeyStatement,
@@ -572,6 +664,8 @@
     verifyAnswerResponse,
     buildOsRequest,
     buildAskRequest,
+    extractHtmlApp,
+    buildSandboxedAppDoc,
     relayInfo,
     relayHealth,
     fetchKey,

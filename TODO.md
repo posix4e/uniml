@@ -282,6 +282,44 @@ Tried on 2026-12-02 and switched off again afterwards. The mode is set from the 
 `gpu-admin-tools` as root (`--set-cc-mode=on --reset-after-cc-mode-switch`, and `off` the same way)
 and survives until it is set back. Both directions worked.
 
+- **8K context and multi-mode sealed `'o'` (`osMode` `0..3`) verified on Qwen3-4B in ordinary and confidential mode.**
+  2026-12-04, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
+  10de:2321, host TDX QGS quoting service), `bash /data/gpu-trial/cc-os8k-try.sh 87`
+  (`CC mode is off` verified afterwards).
+  - What changed (`Uniml/Model/Qwen.lean`, `GpuBoot.lean`, `THREAT_MODEL.md`, `TODO.md`):
+    - `Qwen.fresh` raises the default and upper `most` limit from `4096` to `8192` and moves
+      `vcAt` from `at_ + 0x60000000` to `at_ + 0x80000000` (1.5 GiB above `kcAt := at_ + 0x20000000`,
+      so Qwen3-4B's 1.125 GiB `kc`/`vc` caches have zero overlap; `s` uses 1 MiB of its 2 MiB `large`
+      page at `+0x08000000`, `Runner.baked` uses 219,112 B of its 256 KiB region).
+    - `GpuBoot.lean` adds `osMode : UInt8 := 0` to `Machine`, `osAppPrompt`, and `osKernelPrompt`,
+      and decodes `flags` bits `2:1` (`(flags >>> 1) &&& 3`) in `'o'` (`0` = Linux bash shell,
+      `1` = HTML5 GUI app synthesizer, `2` = neural OS kernel, `3` = custom prompt split on first
+      `0x00` byte into system/user parts; rejecting empty user bytes), keeping bit 0 (`reset`)
+      and `UNIMLANS2` / `REPORTDATA` / `pos=<used>/8192; ` / HPKE envelopes unchanged.
+  - Observed numbers (`cc-os8k-try.sh 87`, zero runtime firmware asserts):
+    - `lake build gpu-boot`, `scripts/build-efi tdx gpu-boot`, `lake exe model-check`, and
+      `lake exe crypto-check` all passed.
+    - Ordinary-mode Qwen3-4B (weights in 111,440 ms at 68 MiB/s, readback 29,006 ms): **128 of 128
+      PyTorch fp32 AND bf16 ids**, 23 prompt tokens in 236 ms (97 tok/s), 127 more in 606 ms
+      (**209 tokens a second**).
+    - Confidential-mode Qwen3-4B (`mode = 1`, weights via CE decrypt in 139,422 ms at 55 MiB/s,
+      encrypted readback 62,726 ms, set up in 68 ms / 438 jobs):
+      - Reference prompt: **128 of 128 PyTorch fp32 AND bf16 ids**, 23 prompt tokens in 596 ms
+        (38 tok/s), 127 more in 623 ms (**203 tokens a second**).
+      - `'k'` + 7-turn sealed `'o'` session across `osMode` `0..3` verified via
+        `os-shell.py verify_os_turn` (TDX quote, `RTMR1`, NVIDIA P-384 chain & 64-block measurement
+        sig, `'k'` baseline pinning, zero plaintext/`statement:` on wire):
+        - Turn 1 (`osMode=0, reset=1, flags=1`, `pwd && ls -la`): 99 in, 56 out, `pos=155/8192`, 650 ms / 323 ms (170 tok/s).
+        - Turn 2 (`osMode=0, reset=0, flags=0`, `echo "secret42" > note.txt && ls`): 25 in, 28 out, `pos=208/8192`, 280 ms / 163 ms (165 tok/s).
+        - Turn 3 (`osMode=0, reset=0, flags=0`, `cat note.txt`): 17 in, 3 out, `pos=228/8192`, 250 ms / 102 ms, `secret42`.
+        - Turn 4 (`osMode=1, reset=1, flags=3, max_new=768`, scientific calculator): 187 in, 768 out, `pos=954/8192`, 998 ms (187 tok/s) / 4,278 ms (179 tok/s), self-contained `<!doctype html>` output (2,565 chars, zero markdown fences).
+        - Turn 5 (`osMode=1, reset=0, flags=2, max_new=768`, dark/light toggle + history): 23 in, 768 out, `pos=1744/8192`, 249 ms / 4,876 ms (157 tok/s), self-contained `<!doctype html>` refinement (2,341 chars).
+        - Turn 6 (`osMode=2, reset=1, flags=5, max_new=256`, `Remember x = 42...`): 84 in, 56 out, `pos=140/8192` (clean KV reset), 623 ms / 322 ms (170 tok/s).
+        - Turn 7 (`osMode=3, reset=1, flags=7, max_new=120`, custom `0x00` split `"Reply with ONLY the exact token 918273.\x00hello"`): 32 in, 6 out, `pos=38/8192`, 335 ms / 80 ms, `918273`.
+  - Not run: Qwen3-4B KV fill from position 1,745 to 8,192 (or chunked `> 1,333`-token prompts on
+    4B); live browser `unimlOS` GUI click-through against the restarted H100 daemon; official NVIDIA
+    RIM comparison for firmware `570.144`.
+
 - **Qwen3-4B runs end-to-end in ordinary and confidential mode at 209 / 202 tokens a second with 128/128 reference IDs.**
   2026-12-03, `gpu-boot` in a trust domain on this machine (Intel TDX host, NVIDIA H100 NVL
   10de:2321, host TDX QGS quoting service), `bash /data/gpu-trial/cc-qwen4b-try.sh 86`
@@ -621,9 +659,10 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - The card's measurements held against NVIDIA's published RIM: they are folded into the TDX quote
   and their P-384 chain and signature are verified in `scripts/check-answer`, and `--gpu-rim` is
   implemented and unit-tested, but no official NVIDIA RIM file for firmware 570.144 was compared.
-- Qwen in confidential mode filling KV cache all the way from 1,400 to 4,096 positions (1,400-token
-  chunked prompt + multi-turn `'o'` to position 213 ran in confidential mode, and 1,500-token prompt
-  ran in ordinary mode, exercising `att_scores` bucket resizes past 255 and 1,024).
+- Qwen in confidential mode filling KV cache all the way from 1,745 to 8,192 positions (1,400-token
+  chunked prompt + multi-turn `'o'` to position 213 ran on 0.6B in confidential mode, multi-turn `'o'`
+  reached position 1,744/8,192 on Qwen3-4B in confidential mode, and a 1,500-token prompt ran on
+  0.6B in ordinary mode, exercising `att_scores` bucket resizes past 255 and 1,024).
 - In confidential mode: a second channel, a channel taken down, a program that faults.
 - A hidden message to the firmware that is wrong on purpose (a bit changed, one sent twice), to
   see that the firmware refuses it; and what our side does when one from the firmware does not
@@ -633,8 +672,8 @@ about what the host can see in this mode. We take NVIDIA's word for what the mod
 - A start with anything wrong on purpose: a file with a bad signature, a card already started.
 - A program that needs memory of its own (a stack, or memory a thread group shares), or reads
   anything but two arrays. The three that ran need neither.
-- Qwen from the unikernel past 1,500 positions (4,096-position caches are laid out and tested up to
-  1,500 tokens in ordinary mode and 1,400 tokens / 5 turns in confidential mode).
+- Qwen from the unikernel past 1,744 positions (8,192-position caches are laid out and tested up to
+  1,744 tokens on Qwen3-4B in confidential mode, plus 1,500 tokens in ordinary mode / 1,400 tokens on 0.6B).
 - Each stage's numbers from the unikernel against PyTorch's. Only the ids were compared. Stage by
   stage was done on Linux with the same encodings (`trial/qwen-fast/README.md`).
 - A bf16 run of our own, to see whether it follows the bf16 reference past the 66th id.

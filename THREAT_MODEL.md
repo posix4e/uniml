@@ -59,9 +59,11 @@ domain holds here, with these additions.
   `aad = challenge`), so no prompt, token IDs, answer text, pace, or cleartext statement crosses
   the wire. Because the 32-byte secret challenge is embedded inside `statementV2`,
   `REPORTDATA[32..64]` is hiding even for low-entropy answers.
-  For `'o'` (multi-turn sealed OS shell session, `u32 maxNew || u8 flags || utf8 cmd`), bit 0 of
-  `flags` resets the KV cache to position 0 (`osStarted`); otherwise the session appends to the
-  existing KV cache (`osNeedsToken` + turn boundary) up to the 4,096-position limit, rewinding
+  For `'o'` (multi-turn sealed OS session, `u32 maxNew || u8 flags || utf8 cmd`), bit 0 of
+  `flags` resets the KV cache to position 0 (`osStarted`); bits `2:1` select `osMode` (`0` = Ubuntu
+  bash shell, `1` = self-contained HTML5 GUI app, `2` = neural OS kernel, `3` = custom prompt split
+  on the first `0x00` byte into system and user prompts). Without bit 0, the session appends to
+  the existing KV cache (`osNeedsToken` + turn boundary) up to the 8,192-position limit, rewinding
   speculative batch positions past a stop token in `Qwen.generateMore`. `went` in `statementV2`
   records the tokens fed on that turn, and `pace` starts with `pos=<used>/<most>; `.
   `scripts/send-firmware` with `UNIML_SEAL=1` fetches `'k'` and runs `scripts/check-answer --key`
@@ -180,7 +182,7 @@ domain holds here, with these additions.
   shared queues is read as untrusted bytes, lengths checked.
 - **Anyone who can reach the port can ask the model anything, and can use it up.** There is no
   check of who is asking, no limit on how much, and one question is answered at a time. A question
-  or OS session can use at most the 4,096 positions the caches hold (a multi-turn `'o'` session keeps
+  or OS session can use at most the 8,192 positions the caches hold (a multi-turn `'o'` session keeps
   prior turns in the KV cache until `flags & 1` or a non-`'o'` request resets `position := 0`).
 - **Anyone who can reach the port can start the card, set up a channel and send weights, once each.** There is no check of who is asking.
   This is a trial program. It is never in an image that serves anything.
